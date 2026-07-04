@@ -13,11 +13,16 @@ export function DebtorsUploadPage() {
 
   const upload = useMutation({
     mutationFn: (rows: ParseResult['valid']) =>
-      apiFetch<{ inserted: number }>('/debtors/bulk', {
+      apiFetch<{ inserted: number; skipped: number }>('/debtors/bulk', {
         method: 'POST',
         body: JSON.stringify({ rows }),
       }),
-    onSuccess: () => {
+    onSuccess: (data) => {
+      // Telefonu zaten kayıtlı satırlar sunucuda atlanır (telefon = borçlu
+      // kimliği); operatör "yükledim ama listede yok" şaşkınlığı yaşamasın.
+      if (data.skipped > 0) {
+        window.alert(`${data.inserted} borçlu eklendi; ${data.skipped} satır telefonu zaten kayıtlı olduğu için atlandı.`);
+      }
       void qc.invalidateQueries({ queryKey: ['debtors'] });
       navigate('/debtors');
     },

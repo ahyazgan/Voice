@@ -153,6 +153,38 @@ export function requireProductionSecrets(
 
 requireProductionSecrets(env);
 
+/** Prod'da açıkça ayarlanması zorunlu maliyet env'leri (telemetri fiyatları). */
+export const COST_RATE_ENV_KEYS = [
+  'COST_TELEPHONY_PER_MIN_TRY',
+  'COST_STT_PER_MIN_TRY',
+  'COST_TTS_PER_CHAR_TRY',
+  'COST_LLM_IN_PER_1K_TOK_TRY',
+  'COST_LLM_OUT_PER_1K_TOK_TRY',
+] as const;
+
+/**
+ * Prod fail-fast (Katman 5 — gözlemlenebilirlik): COST_* varsayılanı 0'dır;
+ * production'da unutulursa her arama maliyeti 0 TRY raporlanır ve sonuç-bazlı
+ * fiyatlama/marj kararları yanlış veriye dayanır. Bu yüzden production'da tüm
+ * COST_* env'leri AÇIKÇA ayarlanmalıdır — bilinçli "ücretsiz" için 0 yazılabilir,
+ * ama boş bırakılamaz. Saf fonksiyon → test edilebilir.
+ */
+export function requireProductionCostRates(
+  nodeEnv: string,
+  rawEnv: Record<string, string | undefined>,
+): void {
+  if (nodeEnv !== 'production') return;
+  const missing = COST_RATE_ENV_KEYS.filter((k) => rawEnv[k] === undefined || rawEnv[k] === '');
+  if (missing.length > 0) {
+    throw new Error(
+      `Production'da maliyet fiyatları açıkça ayarlanmalı (boş = yanlış maliyet raporu; ` +
+        `bilinçli ücretsizse 0 yaz): ${missing.join(', ')}`,
+    );
+  }
+}
+
+requireProductionCostRates(env.NODE_ENV, process.env);
+
 /**
  * Telemetri için CostRates. Hepsi 0 ise `undefined` dönüp telemetry maliyet
  * hesabını atlar (toplam=0 log'lanır). En az biri 0'dan büyükse rates aktiftir.

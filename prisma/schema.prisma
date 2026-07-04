@@ -10,7 +10,7 @@ datasource db {
 model Debtor {
   id         String   @id @default(cuid())
   fullName   String
-  phoneE164  String
+  phoneE164  String   @unique
   amountDue  Int
   currency   String   @default("TRY")
   dueDate    DateTime
@@ -24,8 +24,9 @@ model Debtor {
 
   calls Call[]
 
-  // Numara bazlı arama/raporlama sorguları için.
-  @@index([phoneE164])
+  // UNIQUE: tek telefon = tek borçlu kimliği (KVKK taciz limiti telefona
+  // bağlanır; mükerrer kayıt limiti bölemez). Giriş yolları normalizePhoneE164
+  // ile normalize eder. Unique indeks numara sorgularını da karşılar.
 }
 
 enum CampaignStatus {

@@ -3,6 +3,8 @@
 // amountDue TL girilir ("1.234,56" veya "1234.56") → kuruş'a çevrilir.
 // dueDate YYYY-MM-DD → ISO datetime.
 
+import { normalizePhoneE164 } from '@voice/shared';
+
 export interface DebtorInput {
   fullName: string;
   phoneE164: string;
@@ -43,7 +45,6 @@ function splitLine(line: string): string[] {
   return out.map((s) => s.trim());
 }
 
-const PHONE_RE = /^\+\d{8,15}$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export function parseDebtorsCsv(text: string): ParseResult {
@@ -63,8 +64,11 @@ export function parseDebtorsCsv(text: string): ParseResult {
     const [fullName, phoneE164, amountRaw, dueDate, invoiceRef] = cols;
 
     if (!fullName) { errors.push({ row: rowNum, message: 'İsim boş.' }); continue; }
-    if (!phoneE164 || !PHONE_RE.test(phoneE164)) {
-      errors.push({ row: rowNum, message: `Geçersiz telefon: "${phoneE164 ?? ''}" (+90… bekleniyor).` });
+    // Normalize: "0555 111 22 33" gibi yerel biçimler de kabul, E.164'e çevrilir.
+    // API da aynı fonksiyonla normalize eder (telefon = borçlu kimliği, unique).
+    const phone = normalizePhoneE164(phoneE164 ?? '');
+    if (!phone) {
+      errors.push({ row: rowNum, message: `Geçersiz telefon: "${phoneE164 ?? ''}" (+90… veya 05… bekleniyor).` });
       continue;
     }
     const amountDue = parseAmountToKurus(amountRaw ?? '');
@@ -79,7 +83,7 @@ export function parseDebtorsCsv(text: string): ParseResult {
 
     valid.push({
       fullName,
-      phoneE164,
+      phoneE164: phone,
       amountDue,
       dueDate: new Date(`${dueDate}T00:00:00Z`).toISOString(),
       ...(invoiceRef ? { invoiceRef } : {}),

@@ -1,71 +1,12 @@
-import Fastify from 'fastify';
-import cors from '@fastify/cors';
-import sensible from '@fastify/sensible';
 import { env } from './config.js';
-import { debtorsRoutes } from './routes/debtors.js';
-import { campaignsRoutes } from './routes/campaigns.js';
-import { callsRoutes } from './routes/calls.js';
-import { statsRoutes } from './routes/stats.js';
-import { authRoutes } from './routes/auth.js';
-import { metricsRoutes } from './routes/metrics.js';
-import { createCallWorker, closeQueue, pingRedis } from './queue/index.js';
+import { buildApp } from './app.js';
+import { createCallWorker, closeQueue } from './queue/index.js';
 import { processCallJob } from './worker/processor.js';
 import { reapStuckCalls } from './worker/reaper.js';
 import { prisma } from './db/index.js';
-import { verifyToken } from './auth/token.js';
-import { bearer } from './routes/auth.js';
 import { runRetention } from './retention/retention.js';
-import { PII_REDACT } from '@voice/shared';
 
-// KVKK: ham PII (telefon/isim/transkript) yanlışlıkla loglanırsa redact [PII] yapar.
-const app = Fastify({ logger: { level: env.LOG_LEVEL, redact: PII_REDACT } });
-
-// CORS: PANEL_ORIGIN ayarlıysa allowlist (virgülle ayrılmış); yoksa dev'de tüm origin.
-const corsOrigin = env.PANEL_ORIGIN
-  ? env.PANEL_ORIGIN.split(',').map((s) => s.trim()).filter(Boolean)
-  : true;
-await app.register(cors, { origin: corsOrigin });
-await app.register(sensible);
-
-// Liveness: süreç ayakta mı.
-app.get('/health', async () => ({ ok: true }));
-
-// Readiness: bağımlılıklar (Postgres + Redis) erişilebilir mi. LB/k8s probe'u.
-app.get('/ready', async (_req, reply) => {
-  try {
-    await Promise.all([prisma.$queryRaw`SELECT 1`, pingRedis()]);
-    return { ok: true };
-  } catch (err) {
-    app.log.warn({ err }, 'readiness check failed');
-    reply.code(503);
-    return { ok: false };
-  }
-});
-
-// Panel auth guard: PANEL_AUTH_SECRET ayarlıysa /api/* okuma/yazma uçları
-// geçerli bearer token ister. Muaf: /api/login (token almak için), ve
-// /api/calls/:id/finalize (servis-içi INTERNAL_API_SECRET ile korunur — voice
-// -service insan token'ı taşımaz). Secret yoksa guard kapalı (yerel dev).
-app.addHook('preHandler', async (req, reply) => {
-  if (!env.PANEL_AUTH_SECRET) return;
-  const url = req.url.split('?')[0] ?? '';
-  if (!url.startsWith('/api/')) return; // /health vb.
-  if (url === '/api/login') return;
-  if (url.endsWith('/finalize') && req.method === 'POST') return; // internal-secret korur
-  const token = bearer(req.headers.authorization);
-  if (!token || !verifyToken(token, env.PANEL_AUTH_SECRET)) {
-    reply.code(401);
-    return reply.send({ error: 'unauthorized' });
-  }
-});
-
-await app.register(debtorsRoutes, { prefix: '/api' });
-await app.register(campaignsRoutes, { prefix: '/api' });
-await app.register(callsRoutes, { prefix: '/api' });
-await app.register(statsRoutes, { prefix: '/api' });
-await app.register(authRoutes, { prefix: '/api' });
-// /metrics — /api dışında; preHandler auth guard'ından muaf (Prometheus scrape).
-await app.register(metricsRoutes);
+const app = await buildApp();
 
 // BullMQ worker: kuyruktaki aramaları voice-service'e WS ile tetikler.
 const worker = createCallWorker(async (data) => {
