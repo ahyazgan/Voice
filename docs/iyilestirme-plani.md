@@ -77,35 +77,42 @@ Bunlar doğrudan "para hatası": panel/muhasebe yanlış kayıt görür.
   chunk-arası idle timeout + 429 backoff (`elevenlabs.ts:104`); Telnyx `start`
   event'iyle format doğrulaması (`telnyx.ts:178`).
 
-## Katman 4 — Dayanıklılık & idempotency 🟡
+## Katman 4 — Dayanıklılık & idempotency 🟡 ✅ TAMAM
 
-- [ ] **finalize/followup idempotency** (`calls.ts:163-172`, `retryRunner.ts:71`):
-  koşullu `updateMany(status≠COMPLETED)` + `parentCallId` unique/partial index.
-- [ ] **LLM hata/timeout fallback** (`openai.ts:90`, `phase1.ts:38`,
-  `turnHandler.ts:148`): `respond()`'u sar, güvenli fallback dön; iki yolu eşitle.
-- [ ] **Graceful shutdown** (`server.ts:59`): sıralı kapat (worker graceful →
-  app → redis/prisma disconnect); finalize kaybına karşı "stuck call reaper".
-- [ ] **Deterministik jobId** (`queue/index.ts:24`): `${callId}:${attempt}` ile
-  çift job'u BullMQ seviyesinde engelle; `removeCampaignJobs` tip listesini
-  düzelt (`'wait'`→`'waiting'`).
+- [x] **finalize/followup idempotency**: koşullu `updateMany(status≠COMPLETED)`
+  claim (`calls.ts`) + `@@unique([parentCallId])` → P2002 = `followup_exists`
+  (`retryRunner.ts`). Entegrasyon testleri: `finalize.integration.test.ts`,
+  `retryRunner.test.ts`.
+- [x] **LLM hata/timeout fallback**: `turnHandler` her iki yolda (`respond` /
+  `streamReply`) güvenli fallback döner (`turnHandler.resilience.test.ts`).
+- [x] **Graceful shutdown**: sıralı kapat (timer → worker → app → queue/prisma,
+  `server.ts`); RUNNING'de takılı aramalar için stuck-call reaper (`reaper.ts`).
+- [x] **Deterministik jobId**: `${callId}:${attempt}` (`queue/index.ts`);
+  `removeCampaignJobs` `waiting/delayed/paused` üzerinde çalışır.
 
-## Katman 5 — Üretim altyapısı 🟡
+## Katman 5 — Üretim altyapısı 🟡 ✅ TAMAM
 
-- [ ] **Deploy pipeline**: her servis için multi-stage Dockerfile; `migrate deploy`
-  script'i; CI'a `pnpm build`; `@voice/shared` exports'u `dist`'e yönlendir
-  (module resolution tutarlılığı).
-- [ ] **Health/readiness**: voice-service'e HTTP `/health`; her iki serviste
-  DB+Redis ping'leyen `/ready`.
-- [ ] **Eksik indeksler** (`schema.prisma`): `Debtor.phoneE164` (unique/normalize —
-  taciz limitini telefona da bağla), `Call @@index([status,scheduledFor])`,
-  `@@index([debtorId,outcome])`, `@@index([parentCallId])`.
-- [ ] **Entegrasyon testleri**: Fastify `inject` ile finalize transaction / auth
-  guard / campaign state geçişleri / `scheduleCall` / `retryRunner`; web'e temel
-  test; CI'da coverage eşiği.
-- [ ] **Gözlemlenebilirlik**: `/metrics` (Prometheus); prod'da cost rate'leri
-  zorunlu kıl (default 0 → yanlış maliyet raporu); error tracking.
-- [ ] **DX**: `lint` task'ını gerçekten kur ya da ölü task'ı kaldır
-  (`packages/config` eslint config eksik, `pnpm lint` no-op).
+- [x] **Deploy pipeline**: multi-stage Dockerfile'lar, `db:migrate:deploy`,
+  CI'da `pnpm build`, `@voice/shared` conditional exports (`docs/deployment.md`).
+- [x] **Health/readiness**: api + voice-service `/health`; api'de DB+Redis
+  ping'leyen `/ready`.
+- [x] **İndeksler + telefon kimliği**: `Call @@index([status,scheduledFor])`,
+  `@@index([debtorId,outcome])`, `@@unique([parentCallId])`; **`Debtor.phoneE164`
+  UNIQUE + `normalizePhoneE164`** (tüm giriş yolları: API create/bulk + panel CSV)
+  ve **taciz limiti telefon kimliğinde** (`harassmentGuard` sayım + advisory lock
+  anahtarı telefon; opt-out numaranın herhangi bir kaydından geçerli).
+- [x] **Entegrasyon testleri**: Fastify `inject` ile auth guard, finalize
+  transaction/idempotency, campaign state geçişleri; `scheduleCall` kapı zinciri
+  ve `retryRunner` DB yan etkileri (`apps/api/src/**/__tests__/*.integration.test.ts`,
+  `scheduler.test.ts`, `retryRunner.test.ts`, `harassmentGuard.phone.test.ts`).
+- [x] **Gözlemlenebilirlik**: `/metrics` (Prometheus); **prod'da COST_* env'leri
+  zorunlu** (`requireProductionCostRates` — unutulan 0 = yanlış maliyet raporu).
+- [x] **DX**: ölü `lint` task'ı kaldırıldı; girdi doğrulama hataları artık 400
+  döner (ZodError handler, `app.ts`).
+
+### Katman 5 sonrası açık kalanlar (bilinçli erteleme)
+- [ ] **Error tracking** (Sentry vb.) — prod'a çıkarken eklenecek.
+- [ ] **Web'e temel test + CI coverage eşiği** — panel kritik yol testi.
 
 ---
 

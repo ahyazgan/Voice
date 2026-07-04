@@ -40,6 +40,10 @@ export interface CallabilityResult {
  * Bir borçluya ŞU AN arama yapılabilir mi? doNotCall + günlük/haftalık/toplam
  * limitleri DB sayımıyla kontrol eder. Sayılan aramalar: fiilen yapılmış olanlar
  * (RUNNING/COMPLETED). SCHEDULED/QUEUED/CANCELLED/SKIPPED sayılmaz (henüz aranmadı).
+ *
+ * Sayım ve opt-out TELEFON kimliğindedir (debtor.phoneE164 üzerinden): telefon
+ * artık unique ama unique'ten önce oluşmuş mükerrer kayıtlar da limiti bölemez —
+ * aynı numarayı taşıyan TÜM kayıtların aramaları birlikte sayılır.
  */
 export async function canCallDebtor(
   debtorId: string,
@@ -50,18 +54,26 @@ export async function canCallDebtor(
 ): Promise<CallabilityResult> {
   const debtor = await db.debtor.findUnique({
     where: { id: debtorId },
-    select: { doNotCall: true },
+    select: { doNotCall: true, phoneE164: true },
   });
   if (!debtor || debtor.doNotCall) return { allowed: false, reason: 'do_not_call' };
+
+  // Opt-out telefon kimliğinde: aynı numaranın herhangi bir kaydı "beni arama"
+  // dediyse bu kayıt üzerinden de aranamaz.
+  const optedOutSiblings = await db.debtor.count({
+    where: { phoneE164: debtor.phoneE164, doNotCall: true },
+  });
+  if (optedOutSiblings > 0) return { allowed: false, reason: 'do_not_call' };
 
   const dayStart = startOfLocalDay(now, timeZone);
   const weekStart = startOfLocalWeek(now, timeZone);
   const counted = ['RUNNING', 'COMPLETED'] as const;
+  const samePhone = { debtor: { phoneE164: debtor.phoneE164 } };
 
   const [today, thisWeek, total] = await Promise.all([
-    db.call.count({ where: { debtorId, status: { in: [...counted] }, startedAt: { gte: dayStart } } }),
-    db.call.count({ where: { debtorId, status: { in: [...counted] }, startedAt: { gte: weekStart } } }),
-    db.call.count({ where: { debtorId, status: { in: [...counted] } } }),
+    db.call.count({ where: { ...samePhone, status: { in: [...counted] }, startedAt: { gte: dayStart } } }),
+    db.call.count({ where: { ...samePhone, status: { in: [...counted] }, startedAt: { gte: weekStart } } }),
+    db.call.count({ where: { ...samePhone, status: { in: [...counted] } } }),
   ]);
 
   const verdict = evaluateLimits({ today, thisWeek, total }, limitsFromEnv());
@@ -99,8 +111,14 @@ export async function claimCallSlot(
   now: Date = new Date(),
 ): Promise<ClaimResult> {
   return prisma.$transaction(async (tx) => {
-    // hashtext(debtorId) → advisory lock anahtarı; aynı borçlu için seri.
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${debtorId}))`;
+    // Advisory lock anahtarı TELEFON: taciz sayımı telefon kimliğinde olduğundan
+    // aynı numaranın (mükerrer kayıtlar dahil) eşzamanlı job'ları serileşmeli.
+    const debtor = await tx.debtor.findUnique({
+      where: { id: debtorId },
+      select: { phoneE164: true },
+    });
+    const lockKey = debtor?.phoneE164 ?? debtorId;
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
 
     const verdict = await canCallDebtor(debtorId, timeZone, now, tx);
     if (!verdict.allowed) return { claimed: false, reason: verdict.reason };

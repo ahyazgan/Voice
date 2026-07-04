@@ -38,6 +38,13 @@ DATABASE_URL=... pnpm db:migrate:deploy
 
 - `PANEL_PASSWORD`, `PANEL_AUTH_SECRET`, `INTERNAL_API_SECRET`
 
+voice-service de production'da şunlar eksikse başlatmada hata verir:
+
+- `INTERNAL_API_SECRET`, `INBOUND_WS_TOKEN` (güvenlik)
+- `COST_TELEPHONY_PER_MIN_TRY`, `COST_STT_PER_MIN_TRY`, `COST_TTS_PER_CHAR_TRY`,
+  `COST_LLM_IN_PER_1K_TOK_TRY`, `COST_LLM_OUT_PER_1K_TOK_TRY` — açıkça ayarlanmalı
+  (unutulan varsayılan 0 = her arama 0 TRY maliyet raporlar; bilinçli ücretsizse 0 yaz)
+
 Ek olarak prod'da ayarla: `DATABASE_URL`, `REDIS_URL`, `VOICE_WS_URL`,
 `PANEL_ORIGIN` (CORS), `INBOUND_WS_TOKEN` / `VAPI_SERVER_SECRET` (gelen uç auth),
 sağlayıcı anahtarları (Retell/OpenAI vb. — bkz. `.env.example`).
