@@ -104,6 +104,17 @@ const EnvSchema = z.object({
   AGENT_NAME: z.string().default('Zeynep'),
   COMPANY_NAME: z.string().default('işletmemiz'),
 
+  // --- Nakliye robotu ---
+  // Robotun söylediği firma adı; boşsa COMPANY_NAME.
+  FREIGHT_COMPANY_NAME: z.string().optional(),
+  // Doluysa "yetkiliyle görüşmek istiyorum" diyen arayan bu numaraya aktarılır.
+  FREIGHT_HUMAN_PHONE: z.string().regex(/^\+\d{8,15}$/).optional().or(z.literal('').transform(() => undefined)),
+  // Retell'e gelen aramaları nakliye robotu karşılasın mı?
+  FREIGHT_INBOUND_ENABLED: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
+
   LOG_LEVEL: z.string().default('info'),
 
   // API base URL — finalize özetini buraya POST ederiz. Boşsa persist atlanır.

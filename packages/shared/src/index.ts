@@ -6,3 +6,4 @@ export * from './ttsNormalize.js';
 export * from './naturalness.js';
 export * from './prosody.js';
 export * from './phone.js';
+export * from './freight.js';

@@ -144,13 +144,25 @@ export interface PlatformTurnInput {
 
 export interface PlatformTurnDecision {
   reply: string;
-  state: ConversationState;
+  /** Tahsilat: ConversationState. Nakliye: senaryo adı. Yalnızca log/izleme için. */
+  state: ConversationState | (string & {});
   shouldHangup: boolean;
   outcome?: CallOutcome;
+  /** Doluysa platform cevabı söyledikten sonra aramayı bu numaraya aktarır. */
+  transferTo?: string;
+}
+
+/** Aranan kişi — senaryodan bağımsız asgari bilgi. */
+export interface PlatformCallee {
+  id: string;
+  fullName: string;
+  phoneE164: string;
 }
 
 export interface PlatformCallOptions {
-  callContext: CallContext;
+  callContext: Pick<CallContext, 'callId'> & Partial<Omit<CallContext, 'callId'>>;
+  /** Tahsilat dışı senaryolarda aranan kişi. Verilmezse callContext.debtor kullanılır. */
+  callee?: PlatformCallee;
   onTurn: (input: PlatformTurnInput) => Promise<PlatformTurnDecision>;
   onEnd?: (info: { reason: string; transcript: TranscriptTurn[]; outcome?: CallOutcome }) => void;
   /** Açılış cümlesi (KVKK rıza anonsu vb.). Platform müşteri konuşmadan önce seslendirir. */
@@ -165,4 +177,11 @@ export interface PlatformCallSession {
 export interface IOrchestrationPlatform {
   readonly name: string;
   startCall(opts: PlatformCallOptions): Promise<PlatformCallSession>;
+}
+
+/** Platform adaptörleri kimi arayacağını buradan öğrenir. */
+export function calleeOf(opts: PlatformCallOptions): PlatformCallee {
+  const callee = opts.callee ?? opts.callContext.debtor;
+  if (!callee) throw new Error('Aranacak kişi yok: callee veya callContext.debtor gerekli');
+  return callee;
 }

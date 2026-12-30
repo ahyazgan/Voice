@@ -3,6 +3,9 @@
 Türkçe sesli tahsilat ajanı — monorepo iskeleti.
 Tam mimari kararları için bkz. [ARCHITECTURE.md](ARCHITECTURE.md).
 
+> **Nakliye robotu:** aynı altyapı üzerinde yük talebi alma, nakliyeciden fiyat toplama,
+> teklif iletme ve yük takibi. Kurulum ve akış: [docs/nakliye-robotu.md](docs/nakliye-robotu.md).
+
 ## Konumlandırma
 
 Genel "sesli asistan" değil, **tahsilat çözümü**. Tek bir derin senaryo: borç
@@ -87,9 +90,9 @@ sesi yürütür; her müşteri turunda bizim `/llm-websocket/{call_id}` adresimi
 bağlanır ve state machine + LLM kararımızı seslendirir.
 
 1. **Retell agent'ı** oluştur (panel), tipini **Custom LLM** seç.
-   - `llm_websocket_url` = `wss://<voice-service-host>/llm-websocket/{call_id}`
+   - `llm_websocket_url` = `wss://<voice-service-host>/llm-websocket` (Retell sonuna `/{call_id}` ekler)
      (yerel test: `cloudflared tunnel --url http://localhost:8787` veya ngrok ile 8787'yi aç).
-   - `begin_message` **boş** bırak — rıza anonsu dinamik değişkenle gelir.
+   - Açılış anonsunu WS bağlanınca sunucu gönderir (`response_id: 0`); panelde ayar gerekmez.
 2. **`.env`** doldur:
    ```bash
    VOICE_MODE=platform

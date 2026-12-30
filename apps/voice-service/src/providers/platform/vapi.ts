@@ -21,7 +21,7 @@ import type {
   PlatformCallSession,
   TranscriptTurn,
 } from '@voice/shared';
-import { maskPhone } from '@voice/shared';
+import { calleeOf, maskPhone } from '@voice/shared';
 import { logger } from '../../telemetry.js';
 
 export interface VapiConfig {
@@ -53,7 +53,7 @@ export class VapiOrchestrationPlatform implements IOrchestrationPlatform {
   constructor(private readonly cfg: VapiConfig) {}
 
   async startCall(opts: PlatformCallOptions): Promise<PlatformCallSession> {
-    const { debtor } = opts.callContext;
+    const callee = calleeOf(opts);
     const res = await fetch('https://api.vapi.ai/call/phone', {
       method: 'POST',
       headers: {
@@ -63,11 +63,11 @@ export class VapiOrchestrationPlatform implements IOrchestrationPlatform {
       body: JSON.stringify({
         assistantId: this.cfg.assistantId,
         phoneNumberId: this.cfg.phoneNumberId,
-        customer: { number: debtor.phoneE164 },
+        customer: { number: callee.phoneE164 },
         // Açılış cümlesi (KVKK rıza anonsu) + borçlu bağlamı dinamik değişkenle.
         assistantOverrides: {
           firstMessage: opts.openingUtterance,
-          variableValues: { callId: opts.callContext.callId, debtorName: debtor.fullName },
+          variableValues: { callId: opts.callContext.callId, debtorName: callee.fullName },
         },
         metadata: { callId: opts.callContext.callId },
       }),
@@ -85,7 +85,7 @@ export class VapiOrchestrationPlatform implements IOrchestrationPlatform {
       turnIndex: 0,
     });
     logger.info(
-      { callId: opts.callContext.callId, vapiCallId: json.id, toMasked: maskPhone(debtor.phoneE164) },
+      { callId: opts.callContext.callId, vapiCallId: json.id, toMasked: maskPhone(callee.phoneE164) },
       'vapi call placed; awaiting llm requests',
     );
     return session;

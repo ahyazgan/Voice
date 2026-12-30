@@ -1,0 +1,308 @@
+// freight/routes.ts — nakliye paneli + servis-içi uçlar.
+
+import type { FastifyInstance } from 'fastify';
+import { timingSafeEqual } from 'node:crypto';
+import { Prisma } from '@prisma/client';
+import { FreightFinalizeSchema, normalizePhoneE164 } from '@voice/shared';
+import { z } from 'zod';
+import { env } from '../config.js';
+import { prisma } from '../db/index.js';
+import { requireInternalSecret } from '../routes/calls.js';
+import { loadRef, offerTotalTRY } from './context.js';
+import { finalizeFreightCall, openInbound, planCall } from './service.js';
+
+const Phone = z.string().transform((v, ctx) => {
+  const n = normalizePhoneE164(v);
+  if (!n) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Geçersiz telefon: "${v}"` });
+    return z.NEVER;
+  }
+  return n;
+});
+const opt = z.string().trim().max(1000).transform((s) => s || null).nullish();
+
+const ContactInput = z.object({
+  type: z.enum(['CARRIER', 'CUSTOMER']),
+  name: z.string().trim().min(1).max(200),
+  phoneE164: Phone,
+  companyName: opt,
+  vehicleTypes: opt,
+  regions: opt,
+  notes: opt,
+  iysRejected: z.boolean().optional(),
+});
+const LoadInput = z.object({
+  cargoType: opt,
+  vehicleType: opt,
+  tonnageTon: z.number().positive().max(5000).nullish(),
+  pickup: opt,
+  dropoff: opt,
+  loadDate: opt,
+  notes: opt,
+  internalNotes: opt,
+});
+const defined = <T extends object>(o: T) =>
+  Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as {
+    [K in keyof T]: Exclude<T[K], undefined>;
+  };
+const idOf = (req: { params: unknown }): string => z.object({ id: z.string() }).parse(req.params).id;
+
+export async function freightRoutes(app: FastifyInstance): Promise<void> {
+  // --- Kişiler ---------------------------------------------------------------
+  app.get('/freight/contacts', async (req) => {
+    const q = z.object({ type: z.enum(['CARRIER', 'CUSTOMER']).optional() }).parse(req.query);
+    return prisma.freightContact.findMany({ where: defined(q), orderBy: { name: 'asc' }, take: 2000 });
+  });
+
+  app.post('/freight/contacts', async (req, reply) => {
+    const body = ContactInput.parse(req.body);
+    try {
+      reply.code(201);
+      return await prisma.freightContact.create({ data: defined(body) });
+    } catch (err) {
+      if ((err as { code?: string }).code === 'P2002') {
+        reply.code(409);
+        return { error: 'Bu telefon zaten kayıtlı' };
+      }
+      throw err;
+    }
+  });
+
+  app.post('/freight/contacts/bulk', async (req, reply) => {
+    const { rows } = z.object({ rows: z.array(ContactInput).min(1).max(2000) }).parse(req.body);
+    const r = await prisma.freightContact.createMany({ data: rows.map(defined), skipDuplicates: true });
+    reply.code(201);
+    return { inserted: r.count, skipped: rows.length - r.count };
+  });
+
+  app.patch('/freight/contacts/:id', async (req) => {
+    const body = ContactInput.omit({ phoneE164: true, type: true }).partial()
+      .extend({ doNotCall: z.boolean().optional() }).parse(req.body);
+    return prisma.freightContact.update({ where: { id: idOf(req) }, data: defined(body) });
+  });
+
+  // KVKK silme talebi: konuşma dökümleri silinir, kişi bir daha aranmaz.
+  app.post('/freight/contacts/:id/erase', async (req) => {
+    const id = idOf(req);
+    const [calls] = await prisma.$transaction([
+      prisma.freightCall.updateMany({
+        where: { contactId: id }, data: { transcript: Prisma.DbNull, fields: Prisma.DbNull },
+      }),
+      prisma.freightContact.update({ where: { id }, data: { doNotCall: true } }),
+    ]);
+    return { ok: true, callsCleared: calls.count };
+  });
+
+  // --- Yükler ----------------------------------------------------------------
+  app.get('/freight/loads', async () => {
+    const rows = await prisma.load.findMany({
+      orderBy: { createdAt: 'desc' }, take: 300,
+      include: { customer: true, offers: { select: { status: true } } },
+    });
+    return rows.map(({ offers, ...l }) => ({
+      ...l, refNo: loadRef(l.seq),
+      asked: offers.length, offered: offers.filter((o) => o.status === 'OFFERED').length,
+    }));
+  });
+
+  app.post('/freight/loads', async (req, reply) => {
+    const { customer, ...load } = LoadInput.extend({
+      customer: z.object({ name: z.string().trim().min(1), phoneE164: Phone, companyName: opt }).nullish(),
+    }).parse(req.body);
+    reply.code(201);
+    return createLoad('MANUAL', load, customer);
+  });
+
+  app.get('/freight/loads/:id', async (req, reply) => {
+    const load = await prisma.load.findUnique({
+      where: { id: idOf(req) },
+      include: {
+        customer: true,
+        offers: { include: { contact: true } },
+        calls: { orderBy: { createdAt: 'desc' }, include: { contact: { select: { name: true } } } },
+      },
+    });
+    if (!load) {
+      reply.code(404);
+      return { error: 'not_found' };
+    }
+    const offers = load.offers
+      .map((o) => ({ ...o, totalTRY: offerTotalTRY(o, load.tonnageTon) }))
+      .sort((a, b) => (a.totalTRY ?? Infinity) - (b.totalTRY ?? Infinity));
+    return { ...load, refNo: loadRef(load.seq), offers };
+  });
+
+  app.patch('/freight/loads/:id', async (req) => {
+    const body = LoadInput.extend({ attention: z.null().optional() }).parse(req.body);
+    return prisma.load.update({ where: { id: idOf(req) }, data: defined(body) });
+  });
+
+  // Robot seçilen nakliyecileri arayıp işi sorar.
+  app.post('/freight/loads/:id/ask-carriers', async (req, reply) => {
+    const loadId = idOf(req);
+    const { contactIds } = z.object({ contactIds: z.array(z.string()).min(1).max(100) }).parse(req.body);
+    const load = await prisma.load.findUniqueOrThrow({ where: { id: loadId } });
+    if (!['NEW', 'SOURCING'].includes(load.status)) return conflict(reply, 'Bu iş için artık nakliyeci aranamaz');
+    if (!load.pickup || !load.dropoff || !load.cargoType) {
+      return conflict(reply, 'Önce yükün cinsini, yükleme ve boşaltma yerini gir');
+    }
+    const carriers = await prisma.freightContact.findMany({ where: { id: { in: contactIds }, type: 'CARRIER' } });
+    if (load.status === 'NEW') await prisma.load.update({ where: { id: loadId }, data: { status: 'SOURCING' } });
+    const results = [];
+    for (const c of carriers) {
+      // unique(loadId, contactId): aynı nakliyeciye aynı iş ikinci kez sorulmaz.
+      const created = await prisma.carrierOffer.createMany({ data: [{ loadId, contactId: c.id }], skipDuplicates: true });
+      if (created.count === 0) continue;
+      results.push({ contactId: c.id, ...(await planCall({ scenario: 'CARRIER_OFFER', contactId: c.id, loadId })) });
+    }
+    return { called: results.filter((r) => r.status !== 'SKIPPED').length, results };
+  });
+
+  // YETKİLİ ONAYI: robotun müşteriye söyleyebileceği tek fiyat burada belirlenir.
+  app.post('/freight/loads/:id/send-quote', async (req, reply) => {
+    const loadId = idOf(req);
+    const body = z.object({
+      priceTRY: z.number().int().positive().max(100_000_000),
+      priceUnit: z.enum(['TOTAL', 'PER_TON']),
+      vatIncluded: z.boolean(),
+      offerId: z.string().nullish(),
+      call: z.boolean().default(true),
+    }).parse(req.body);
+    const load = await prisma.load.findUniqueOrThrow({ where: { id: loadId } });
+    if (!['NEW', 'SOURCING', 'QUOTED'].includes(load.status)) return conflict(reply, 'Bu işin fiyatı artık değiştirilemez');
+    if (body.call && !load.customerId) return conflict(reply, 'Müşterinin telefonu kayıtlı değil');
+    if (body.offerId) {
+      const offer = await prisma.carrierOffer.findFirst({ where: { id: body.offerId, loadId } });
+      if (!offer) return conflict(reply, 'Teklif bu işe ait değil');
+    }
+    // Eski fiyatla bekleyen arama varsa düşür: müşteri iki farklı fiyat duymasın.
+    await prisma.freightCall.updateMany({
+      where: { loadId, scenario: 'CUSTOMER_QUOTE', status: { in: ['QUEUED', 'SCHEDULED'] } },
+      data: { status: 'CANCELLED', reason: 'Fiyat değişti' },
+    });
+    await prisma.load.update({
+      where: { id: loadId },
+      data: {
+        status: 'QUOTED', attention: null, counterOfferTRY: null,
+        customerPriceTRY: body.priceTRY, customerPriceUnit: body.priceUnit, customerVatIncluded: body.vatIncluded,
+        assignedOfferId: body.offerId ?? null,
+      },
+    });
+    return { ok: true, call: body.call ? await planCall({ scenario: 'CUSTOMER_QUOTE', contactId: load.customerId!, loadId }) : null };
+  });
+
+  // Müşteri robot dışında (WhatsApp, yüz yüze) onay verdiyse.
+  app.post('/freight/loads/:id/accept', async (req, reply) => {
+    const r = await prisma.load.updateMany({
+      where: { id: idOf(req), status: 'QUOTED' }, data: { status: 'ACCEPTED', attention: null },
+    });
+    return r.count ? { ok: true } : conflict(reply, 'Önce müşteri fiyatını belirle');
+  });
+
+  // İşi nakliyeciye ver: robot arayıp plaka ve şoför bilgisini alır.
+  app.post('/freight/loads/:id/confirm-carrier', async (req, reply) => {
+    const loadId = idOf(req);
+    const { offerId } = z.object({ offerId: z.string() }).parse(req.body);
+    const load = await prisma.load.findUniqueOrThrow({ where: { id: loadId } });
+    if (load.status !== 'ACCEPTED') return conflict(reply, 'Müşteri henüz onaylamadı');
+    const offer = await prisma.carrierOffer.findFirst({ where: { id: offerId, loadId, status: 'OFFERED' } });
+    if (!offer) return conflict(reply, 'Geçerli bir teklif seç');
+    await prisma.load.update({ where: { id: loadId }, data: { assignedOfferId: offer.id, attention: null } });
+    return { ok: true, call: await planCall({ scenario: 'CARRIER_CONFIRM', contactId: offer.contactId, loadId }) };
+  });
+
+  app.post('/freight/loads/:id/track', async (req, reply) => {
+    const loadId = idOf(req);
+    const load = await prisma.load.findUniqueOrThrow({ where: { id: loadId } });
+    if (!['ASSIGNED', 'IN_TRANSIT'].includes(load.status) || !load.assignedOfferId) {
+      return conflict(reply, 'Takip için önce nakliyeci kesinleşmeli');
+    }
+    const offer = await prisma.carrierOffer.findUniqueOrThrow({ where: { id: load.assignedOfferId } });
+    return { ok: true, call: await planCall({ scenario: 'LOAD_TRACKING', contactId: offer.contactId, loadId }) };
+  });
+
+  app.post('/freight/loads/:id/cancel', async (req) => {
+    const loadId = idOf(req);
+    await prisma.$transaction([
+      prisma.load.update({ where: { id: loadId }, data: { status: 'CANCELLED', attention: null } }),
+      prisma.freightCall.updateMany({
+        where: { loadId, status: { in: ['QUEUED', 'SCHEDULED'] } },
+        data: { status: 'CANCELLED', reason: 'İş iptal edildi' },
+      }),
+    ]);
+    return { ok: true };
+  });
+
+  app.get('/freight/calls', async () =>
+    prisma.freightCall.findMany({
+      orderBy: { createdAt: 'desc' }, take: 200,
+      include: { contact: { select: { name: true } }, load: { select: { id: true, pickup: true, dropoff: true } } },
+    }),
+  );
+
+  // --- Servis-içi + web formu --------------------------------------------------
+  app.post('/freight/inbound', async (req, reply) => {
+    if (!requireInternalSecret(req, reply)) return reply;
+    const b = z.object({ callId: z.string().min(1), phoneE164: z.string().optional() }).parse(req.body);
+    return openInbound(b.callId, b.phoneE164);
+  });
+
+  app.post('/freight/calls/:id/finalize', async (req, reply) => {
+    if (!requireInternalSecret(req, reply)) return reply;
+    return finalizeFreightCall(idOf(req), FreightFinalizeSchema.parse(req.body));
+  });
+
+  app.post('/freight/leads', async (req, reply) => {
+    if (!env.FREIGHT_LEAD_SECRET) {
+      reply.code(503);
+      return { error: 'FREIGHT_LEAD_SECRET ayarlı değil' };
+    }
+    const given = Buffer.from(String(req.headers['x-lead-secret'] ?? ''));
+    const secret = Buffer.from(env.FREIGHT_LEAD_SECRET);
+    if (given.length !== secret.length || !timingSafeEqual(given, secret)) {
+      reply.code(401);
+      return { error: 'unauthorized' };
+    }
+    const { name, phoneE164, companyName, ...load } = LoadInput.omit({ internalNotes: true })
+      .extend({ name: z.string().trim().min(1).max(200), phoneE164: Phone, companyName: opt }).parse(req.body);
+    // Formdaki serbest not nakliyeciye okunmasın (müşteri adı/fiyat içerebilir).
+    const { notes, ...rest } = load;
+    const created = await createLoad('WEB', { ...rest, internalNotes: notes }, { name, phoneE164, companyName });
+    const call =
+      env.FREIGHT_LEAD_AUTOCALL && created.customerId
+        ? await planCall({ scenario: 'CUSTOMER_INTAKE', contactId: created.customerId, loadId: created.id })
+        : null;
+    reply.code(201);
+    return { id: created.id, refNo: created.refNo, call: call?.status ?? null };
+  });
+
+  // Panelden: talebi eksik olan müşteriyi robot arasın.
+  app.post('/freight/loads/:id/call-customer', async (req, reply) => {
+    const load = await prisma.load.findUniqueOrThrow({ where: { id: idOf(req) } });
+    if (load.status !== 'NEW' || !load.customerId) return conflict(reply, 'Müşteri telefonu yok ya da iş ilerlemiş');
+    return { ok: true, call: await planCall({ scenario: 'CUSTOMER_INTAKE', contactId: load.customerId, loadId: load.id }) };
+  });
+}
+
+function conflict(reply: { code: (n: number) => unknown }, error: string) {
+  reply.code(409);
+  return { error };
+}
+
+async function createLoad(
+  source: 'MANUAL' | 'WEB',
+  load: z.infer<typeof LoadInput>,
+  customer: { name: string; phoneE164: string; companyName?: string | null | undefined } | null | undefined,
+) {
+  const contact = customer
+    ? await prisma.freightContact.upsert({
+        where: { phoneE164: customer.phoneE164 },
+        create: {
+          type: 'CUSTOMER', name: customer.name, phoneE164: customer.phoneE164, companyName: customer.companyName ?? null,
+        },
+        update: {},
+      })
+    : null;
+  const created = await prisma.load.create({ data: { ...defined(load), source, customerId: contact?.id ?? null } });
+  return { ...created, refNo: loadRef(created.seq) };
+}

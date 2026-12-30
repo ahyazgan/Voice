@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "openai:test": "node --env-file=../../.env --import tsx scripts/test-openai-turn.ts",
+    "freight:chat": "node --conditions=@voice/source --env-file=../../.env --import tsx scripts/freight-chat.ts",
     "tts:test": "node --env-file=../../.env --import tsx scripts/test-tts.ts"
   },
   "dependencies": {

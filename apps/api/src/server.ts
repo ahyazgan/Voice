@@ -3,6 +3,8 @@ import { buildApp } from './app.js';
 import { createCallWorker, closeQueue } from './queue/index.js';
 import { processCallJob } from './worker/processor.js';
 import { reapStuckCalls } from './worker/reaper.js';
+import { createFreightWorker, closeFreightQueue } from './freight/queue.js';
+import { processFreightCall, purgeFreightTranscripts, reapFreightCalls } from './freight/service.js';
 import { prisma } from './db/index.js';
 import { runRetention } from './retention/retention.js';
 
@@ -18,6 +20,11 @@ worker.on('failed', (job, err) => {
   app.log.warn({ jobId: job?.id, err: err.message }, 'call job failed');
 });
 
+const freightWorker = createFreightWorker(processFreightCall);
+freightWorker.on('failed', (job, err) => {
+  app.log.warn({ jobId: job?.id, err: err.message }, 'freight call job failed');
+});
+
 // KVKK retention tarayıcısı: saklama süresi dolan kayıt/transkripti periyodik
 // siler. Idempotent → çok-örnekte güvenli. Başlangıçta bir kez + aralıkla.
 const sweepRetention = (): void => {
@@ -27,6 +34,9 @@ const sweepRetention = (): void => {
   })
     .then((r) => app.log.info(r, 'retention sweep done'))
     .catch((err) => app.log.warn({ err }, 'retention sweep failed'));
+  void purgeFreightTranscripts(env.TRANSCRIPT_RETENTION_DAYS).catch((err) =>
+    app.log.warn({ err }, 'freight retention sweep failed'),
+  );
 };
 sweepRetention();
 const retentionTimer = setInterval(sweepRetention, env.RETENTION_SWEEP_INTERVAL_MS);
@@ -39,6 +49,7 @@ const sweepStuckCalls = (): void => {
       if (n > 0) app.log.warn({ reaped: n }, 'stuck calls reaped to FAILED');
     })
     .catch((err) => app.log.warn({ err }, 'stuck-call reaper failed'));
+  void reapFreightCalls(env.CALL_TIMEOUT_MS).catch((err) => app.log.warn({ err }, 'freight reaper failed'));
 };
 sweepStuckCalls();
 const reaperTimer = setInterval(sweepStuckCalls, env.REAPER_INTERVAL_MS);
@@ -54,9 +65,9 @@ const shutdown = async (signal: NodeJS.Signals) => {
   app.log.info({ signal }, 'shutting down');
   clearInterval(retentionTimer);
   clearInterval(reaperTimer);
-  await worker.close(); // yeni job alma, aktif olanı bitir
+  await Promise.all([worker.close(), freightWorker.close()]); // yeni job alma, aktif olanı bitir
   await app.close(); // HTTP'yi kapat (worker bittikten SONRA)
-  await Promise.allSettled([closeQueue(), prisma.$disconnect()]);
+  await Promise.allSettled([closeQueue(), closeFreightQueue(), prisma.$disconnect()]);
   process.exit(0);
 };
 process.on('SIGINT', shutdown);
