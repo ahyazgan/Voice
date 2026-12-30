@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import {
   FreightOutcomeSchema, FreightScenarioSchema, normalizePlate, speakTR, spokenRoute, withCase, type FreightCallContext,
 } from '@voice/shared';
@@ -7,6 +7,7 @@ import { ScriptedFreightLLM, samplingParams, type FreightLLMReply } from '../llm
 import { QUESTIONS, SCENARIOS } from '../scenarios.js';
 import { polishSay, splitSentences } from '../speech.js';
 import { checkFields } from '../validate.js';
+import { resolveVoice } from '../retellAgent.js';
 
 describe('Türkçe okunuş', () => {
   it.each([
@@ -149,4 +150,30 @@ it('WhatsApp izni yalnızca özellik açıkken, en son sorulur', async () => {
   expect(new FreightTurnHandler(quote, new ScriptedFreightLLM()).missing()).toEqual(['accepted']);
   const h = new FreightTurnHandler({ ...quote, askWhatsapp: true }, new ScriptedFreightLLM([{ signal: 'COMPLETE', fields: { accepted: true } }]));
   expect((await h.handle('kabul')).reply).toBe(QUESTIONS.whatsappOk);
+});
+
+describe('robotun sesi', () => {
+  const calls: [string, string, unknown][] = [];
+  const api = (list: unknown[]) => async (m: string, p: string, b?: unknown) => {
+    calls.push([m, p, b]);
+    return m === 'GET' ? list : { voice_id: 'yeni-ses' };
+  };
+  beforeEach(() => { calls.length = 0; });
+
+  it('varsayılan Leyla: hesapta yoksa bir kez eklenir', async () => {
+    expect(await resolveVoice(api([]), {})).toEqual({ voiceId: 'yeni-ses', voiceModel: 'sonic-3.6' });
+    expect(calls[1]).toEqual(['POST', '/add-community-voice', {
+      provider_voice_id: 'fa7bfcdc-603c-4bf1-a600-a371400d2f8c', voice_name: 'Leyla (TR)', voice_provider: 'cartesia',
+    }]);
+  });
+  it('hesapta varsa tekrar eklenmez', async () => {
+    const r = await resolveVoice(api([{ voice_id: 'eski', voice_name: 'Leyla (TR)', provider: 'cartesia' }]), { voice: 'Leyla' });
+    expect(r.voiceId).toBe('eski');
+    expect(calls).toHaveLength(1);
+  });
+  it('RETELL_VOICE_ID önceliklidir; bilinmeyen isim reddedilir', async () => {
+    expect(await resolveVoice(api([]), { voiceId: 'x', voice: 'leyla' })).toEqual({ voiceId: 'x' });
+    expect(calls).toHaveLength(0);
+    await expect(resolveVoice(api([]), { voice: 'ayse' })).rejects.toThrow('Seçenekler');
+  });
 });

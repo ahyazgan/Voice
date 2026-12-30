@@ -2,9 +2,10 @@
 //   pnpm --filter @voice/voice-service retell:setup voices     → Türkçe konuşabilen sesleri listeler
 //   pnpm --filter @voice/voice-service retell:setup preview    → gönderilecek ayarı gösterir, göndermez
 //   pnpm --filter @voice/voice-service retell:setup apply      → agent'ı oluşturur / günceller
-// .env: RETELL_API_KEY, RETELL_VOICE_ID, RETELL_PUBLIC_WS (wss://sunucu), INBOUND_WS_TOKEN,
-//       RETELL_AGENT_ID (varsa güncellenir), RETELL_VOICE_MODEL (opsiyonel)
-import { buildRetellAgentConfig } from '../src/freight/retellAgent.js';
+// .env: RETELL_API_KEY, RETELL_VOICE (leyla|elif|kerem|taylan; varsayılan leyla), RETELL_PUBLIC_WS (wss://sunucu), INBOUND_WS_TOKEN,
+//       RETELL_AGENT_ID (varsa güncellenir), RETELL_VOICE_MODEL (opsiyonel),
+//       RETELL_VOICE_ID (başka bir Retell sesi; doluysa RETELL_VOICE yok sayılır)
+import { buildRetellAgentConfig, pickVoice, resolveVoice } from '../src/freight/retellAgent.js';
 
 const need = (k: string): string => {
   const v = process.env[k];
@@ -27,11 +28,19 @@ if (cmd === 'voices') {
   for (const v of voices) console.log([v.voice_id, v.voice_name, v.provider, v.gender, v.accent, v.preview_audio_url].filter(Boolean).join(' | '));
   console.log('\nTürkçe metni okuyan çok dilli bir ses seç; mutlaka TELEFONDAN dinleyerek karar ver.');
 } else {
+  const env = process.env;
+  const wanted = { voiceId: env.RETELL_VOICE_ID, voice: env.RETELL_VOICE, voiceModel: env.RETELL_VOICE_MODEL };
+  // preview hesaba dokunmaz: ses kimliği yerine adı görünür.
+  const voice: { voiceId: string; voiceModel?: string } =
+    cmd === 'apply'
+      ? await resolveVoice(api, wanted)
+      : wanted.voiceId
+        ? { voiceId: wanted.voiceId, ...(wanted.voiceModel && { voiceModel: wanted.voiceModel }) }
+        : { voiceId: `<${pickVoice(wanted.voice).name}>`, voiceModel: wanted.voiceModel || pickVoice(wanted.voice).model };
   const config = buildRetellAgentConfig({
-    voiceId: need('RETELL_VOICE_ID'),
+    ...voice,
     wsBase: need('RETELL_PUBLIC_WS'),
     wsToken: need('INBOUND_WS_TOKEN'),
-    ...(process.env.RETELL_VOICE_MODEL && { voiceModel: process.env.RETELL_VOICE_MODEL }),
   });
   if (cmd !== 'apply') {
     console.log(JSON.stringify(config, null, 2).replaceAll(need('INBOUND_WS_TOKEN'), '***'));

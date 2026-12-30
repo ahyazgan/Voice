@@ -47,11 +47,12 @@ gelen + giden yönlendirme, eşzamanlı görüşme sayısı, otomatik arama içi
 
 1. Türkçe agent'ı hazır ayarlarla kur (nakliye kelimeleri, konuşma hızı, telesekreter algılama dahil):
    ```bash
-   pnpm --filter @voice/voice-service retell:setup voices    # sesleri dinle, birini seç
+   pnpm --filter @voice/voice-service retell:setup voices    # (isteğe bağlı) hesaptaki sesler
    pnpm --filter @voice/voice-service retell:setup preview   # ayarı gör
    pnpm --filter @voice/voice-service retell:setup apply     # Retell'e gönder
    ```
    Bağlantı adresi gizli token içerir, kimseyle paylaşma.
+   Ses varsayılan olarak **Leyla** (Cartesia, İstanbul Türkçesi). Değiştirmek için `.env`: `RETELL_VOICE=elif|kerem|taylan`.
 2. Sesi mutlaka **telefondan** dinle: kulaklıkta güzel gelen ses hatta boğuk olabilir.
 3. Numaranın hem outbound hem inbound agent'ı olarak bunu seç; izinli ülkelere TR ekle.
 4. `.env`: `ORCHESTRATION_PROVIDER=retell`, `RETELL_*`, `FREIGHT_INBOUND_ENABLED=true`.

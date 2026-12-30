@@ -11,6 +11,46 @@ export const BOOSTED_KEYWORDS = [
   'Karabük', 'Ereğli', 'Bozüyük', 'Polatlı', 'Kahramankazan', 'Eskişehir', 'Şanlıurfa', 'Kahramanmaraş',
 ];
 
+/** Türkçe (İstanbul) kökenli hazır sesler — cartesia.ai/voices/library?language=tr */
+export const TURKISH_VOICES = {
+  leyla: { name: 'Leyla (TR)', provider: 'cartesia', providerVoiceId: 'fa7bfcdc-603c-4bf1-a600-a371400d2f8c', model: 'sonic-3.6' },
+  elif: { name: 'Elif (TR)', provider: 'cartesia', providerVoiceId: '8036098f-cff4-401e-bfba-f0a6a6e5e49b', model: 'sonic-3.6' },
+  kerem: { name: 'Kerem (TR)', provider: 'cartesia', providerVoiceId: 'c98c0a56-3371-4263-9aa5-abd5d5090c26', model: 'sonic-3.6' },
+  taylan: { name: 'Taylan (TR)', provider: 'cartesia', providerVoiceId: 'c1cfee3d-532d-47f8-8dd2-8e5b2b66bf1d', model: 'sonic-3.6' },
+} as const;
+
+type Api = (method: string, path: string, body?: unknown) => Promise<unknown>;
+
+/**
+ * Robotun sesi. RETELL_VOICE_ID doluysa o kullanılır; değilse RETELL_VOICE (varsayılan leyla)
+ * Retell hesabında aranır, yoksa bir kez eklenir.
+ */
+export async function resolveVoice(
+  api: Api,
+  o: { voiceId?: string | undefined; voice?: string | undefined; voiceModel?: string | undefined },
+): Promise<{ voiceId: string; voiceModel?: string }> {
+  if (o.voiceId) return { voiceId: o.voiceId, ...(o.voiceModel && { voiceModel: o.voiceModel }) };
+  const v = pickVoice(o.voice);
+  const voiceModel = o.voiceModel || v.model;
+  const list = (await api('GET', '/list-voices')) as { voice_id: string; voice_name: string; provider: string }[];
+  const have = list.find((x) => x.voice_name === v.name && x.provider === v.provider);
+  if (have) return { voiceId: have.voice_id, voiceModel };
+  const added = (await api('POST', '/add-community-voice', {
+    provider_voice_id: v.providerVoiceId,
+    voice_name: v.name,
+    voice_provider: v.provider,
+  })) as { voice_id: string };
+  return { voiceId: added.voice_id, voiceModel };
+}
+
+export function pickVoice(voice?: string) {
+  const key = (voice || 'leyla').trim().toLowerCase();
+  if (!Object.hasOwn(TURKISH_VOICES, key)) {
+    throw new Error(`RETELL_VOICE "${voice}" yok. Seçenekler: ${Object.keys(TURKISH_VOICES).join(', ')}`);
+  }
+  return TURKISH_VOICES[key as keyof typeof TURKISH_VOICES];
+}
+
 export function buildRetellAgentConfig(o: { voiceId: string; wsBase: string; wsToken: string; voiceModel?: string }) {
   const base = o.wsBase.replace(/\/$/, '');
   if (!base.startsWith('wss://')) throw new Error('RETELL_PUBLIC_WS wss:// ile başlamalı');
