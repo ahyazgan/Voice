@@ -38,7 +38,7 @@ const ENUMS: Record<string, readonly string[]> = {
 };
 const INTEGERS = new Set(['priceTRY', 'counterOfferTRY']);
 const NUMBERS = new Set(['tonnageTon']);
-const BOOLEANS = new Set(['vatIncluded', 'accepted']);
+const BOOLEANS = new Set(['vatIncluded', 'accepted', 'whatsappOk']);
 
 /** OpenAI strict şeması: tüm alanlar zorunlu + null olabilir. */
 export function buildFreightSchema(signals: readonly FreightSignal[]) {
@@ -60,6 +60,20 @@ export function buildFreightSchema(signals: readonly FreightSignal[]) {
   };
 }
 
+/**
+ * Yeni nesil (gpt-5 ve sonrası) modeller temperature/max_tokens kabul etmez;
+ * eski gpt-4 ailesi reasoning_effort tanımaz. Modeli .env'den değiştirmek kod
+ * değişikliği gerektirmesin.
+ */
+export function samplingParams(model: string): Record<string, number | string> {
+  if (/^(gpt-4|gpt-3|chatgpt-4)/.test(model)) {
+    // Bilgi toplama işi: tahsilattaki 0.55'ten düşük → rakam/yer adı daha tutarlı.
+    return { temperature: Math.min(env.OPENAI_TEMPERATURE, 0.3), max_tokens: 600 };
+  }
+  // Düşünme token'ları da bu sınıra dahildir; dar tutmak cümleyi yarıda keser.
+  return { max_completion_tokens: 2000, reasoning_effort: env.OPENAI_REASONING_EFFORT };
+}
+
 export class OpenAIFreightLLM implements IFreightLLM {
   readonly name = 'openai';
   private readonly client: OpenAI;
@@ -72,9 +86,7 @@ export class OpenAIFreightLLM implements IFreightLLM {
   async respond(req: FreightLLMRequest): Promise<FreightLLMReply> {
     const completion = await this.client.chat.completions.create({
       model: env.OPENAI_MODEL,
-      // Bilgi toplama işi: tahsilattaki 0.55'ten düşük → rakam/yer adı daha tutarlı.
-      temperature: Math.min(env.OPENAI_TEMPERATURE, 0.3),
-      max_tokens: 600,
+      ...samplingParams(env.OPENAI_MODEL),
       messages: [
         { role: 'system', content: req.systemPrompt },
         ...req.history.slice(-24).map((t) => ({

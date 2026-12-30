@@ -9,6 +9,8 @@ import { env } from '../config.js';
 import { prisma } from '../db/index.js';
 import { requireInternalSecret } from '../routes/calls.js';
 import { loadRef, offerTotalTRY } from './context.js';
+import { laneHistory } from './priceMemory.js';
+import { sendFreightMessage, whatsappEnabled } from './whatsapp.js';
 import { finalizeFreightCall, openInbound, planCall } from './service.js';
 
 const Phone = z.string().transform((v, ctx) => {
@@ -119,6 +121,7 @@ export async function freightRoutes(app: FastifyInstance): Promise<void> {
       include: {
         customer: true,
         offers: { include: { contact: true } },
+        messages: { orderBy: { createdAt: 'desc' }, include: { contact: { select: { name: true } } } },
         calls: { orderBy: { createdAt: 'desc' }, include: { contact: { select: { name: true } } } },
       },
     });
@@ -129,7 +132,42 @@ export async function freightRoutes(app: FastifyInstance): Promise<void> {
     const offers = load.offers
       .map((o) => ({ ...o, totalTRY: offerTotalTRY(o, load.tonnageTon) }))
       .sort((a, b) => (a.totalTRY ?? Infinity) - (b.totalTRY ?? Infinity));
-    return { ...load, refNo: loadRef(load.seq), offers };
+    return { ...load, refNo: loadRef(load.seq), offers, whatsapp: whatsappEnabled() };
+  });
+
+  // Aynı hatta daha önce alınan teyitli fiyatlar (KDV hariç, bu yükün tonajına göre).
+  app.get('/freight/loads/:id/price-history', async (req) => {
+    const load = await prisma.load.findUniqueOrThrow({ where: { id: idOf(req) } });
+    const since = new Date(Date.now() - 365 * 86_400_000);
+    const past = await prisma.carrierOffer.findMany({
+      where: { status: 'OFFERED', verified: true, loadId: { not: load.id }, createdAt: { gte: since } },
+      orderBy: { createdAt: 'desc' },
+      take: 5000,
+      include: { load: true, contact: { select: { name: true } } },
+    });
+    return laneHistory(
+      past.flatMap((o) => (o.priceTRY == null ? [] : [{
+        priceTRY: o.priceTRY, priceUnit: o.priceUnit, vatIncluded: o.vatIncluded, createdAt: o.createdAt, carrier: o.contact.name,
+        pickup: o.load.pickup, dropoff: o.load.dropoff, vehicleType: o.load.vehicleType, tonnageTon: o.load.tonnageTon,
+      }])),
+      load,
+      env.FREIGHT_VAT_RATE,
+    );
+  });
+
+  // Yazılı teyidi (yeniden) gönder. İzin telefon dışında alındıysa optIn=true ile kaydedilir.
+  app.post('/freight/loads/:id/message', async (req, reply) => {
+    const { kind, optIn } = z.object({
+      kind: z.enum(['QUOTE_ACCEPTED', 'CARRIER_JOB', 'VEHICLE_INFO']), optIn: z.literal(true).optional(),
+    }).parse(req.body);
+    const load = await prisma.load.findUniqueOrThrow({ where: { id: idOf(req) }, include: { customer: true, offers: { include: { contact: true } } } });
+    const ready = kind === 'QUOTE_ACCEPTED' ? ['ACCEPTED', 'ASSIGNED', 'IN_TRANSIT'] : ['ASSIGNED', 'IN_TRANSIT'];
+    if (!ready.includes(load.status)) return conflict(reply, 'İş bu mesaj için henüz hazır değil');
+    let contact = kind === 'CARRIER_JOB' ? load.offers.find((o) => o.id === load.assignedOfferId)?.contact : load.customer;
+    if (!contact) return conflict(reply, 'Mesaj gönderilecek kişi yok');
+    if (optIn) contact = await prisma.freightContact.update({ where: { id: contact.id }, data: { waOptIn: true } });
+    const r = await sendFreightMessage(kind, load, contact);
+    return r.status === 'SENT' ? r : conflict(reply, r.error ?? 'Gönderilemedi');
   });
 
   app.patch('/freight/loads/:id', async (req) => {

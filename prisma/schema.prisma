@@ -183,6 +183,8 @@ model FreightContact {
   iysRejected  Boolean            @default(false)
   // "Beni aramayın" dedi → hiçbir senaryoda aranmaz.
   doNotCall    Boolean            @default(false)
+  // WhatsApp'tan yazılı teyit almayı kabul etti (Meta kuralı: izinsiz yazılmaz).
+  waOptIn      Boolean            @default(false)
   notes        String?
   createdAt    DateTime           @default(now())
   updatedAt    DateTime           @updatedAt
@@ -190,6 +192,7 @@ model FreightContact {
   loads  Load[]
   offers CarrierOffer[]
   calls  FreightCall[]
+  messages FreightMessage[]
 
   @@index([type])
 }
@@ -233,6 +236,7 @@ model Load {
   customer FreightContact? @relation(fields: [customerId], references: [id], onDelete: SetNull)
   offers   CarrierOffer[]
   calls    FreightCall[]
+  messages FreightMessage[]
 
   @@index([status, createdAt])
 }
@@ -286,4 +290,20 @@ model FreightCall {
   @@index([loadId])
   @@index([status, startedAt])
   @@index([createdAt])
+}
+
+model FreightMessage {
+  id          String   @id @default(cuid())
+  loadId      String
+  contactId   String
+  kind        String // QUOTE_ACCEPTED | CARRIER_JOB | VEHICLE_INFO
+  status      String // SENT | FAILED | SKIPPED
+  error       String?
+  waMessageId String?
+  createdAt   DateTime @default(now())
+
+  load    Load           @relation(fields: [loadId], references: [id], onDelete: Cascade)
+  contact FreightContact @relation(fields: [contactId], references: [id], onDelete: Cascade)
+
+  @@index([loadId, createdAt])
 }

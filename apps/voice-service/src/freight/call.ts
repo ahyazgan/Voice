@@ -2,7 +2,7 @@
 
 import {
   FreightCallContextSchema,
-  normalizeForTTS,
+  speakTR,
   type FreightCallContext,
   type FreightFinalize,
   type IOrchestrationPlatform,
@@ -35,7 +35,7 @@ export function buildFreightOptions(deps: Deps): PlatformCallOptions {
     ...(ctx.phoneE164 && {
       callee: { id: ctx.callId, fullName: ctx.contactName ?? '', phoneE164: ctx.phoneE164 },
     }),
-    openingUtterance: normalizeForTTS(turn.opening),
+    openingUtterance: speakTR(turn.opening),
     onTurn: async ({ userText }) => {
       telemetry.mark('stt_final');
       const d = await turn.handle(userText);
@@ -43,7 +43,7 @@ export function buildFreightOptions(deps: Deps): PlatformCallOptions {
       if (d.usage) telemetry.addLlmTokens(d.usage.tokensIn, d.usage.tokensOut);
       telemetry.endTurn();
       return {
-        reply: normalizeForTTS(d.reply),
+        reply: speakTR(d.reply),
         state: ctx.scenario,
         shouldHangup: d.shouldHangup,
         ...(d.transferTo !== undefined && { transferTo: d.transferTo }),

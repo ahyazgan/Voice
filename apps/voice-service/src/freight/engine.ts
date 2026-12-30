@@ -23,6 +23,8 @@ import type { FreightLLMReply, IFreightLLM } from './llm.js';
 import { moneyMentions, pricesAllowed } from './priceGuard.js';
 import { buildFreightPrompt } from './prompt.js';
 import { QUESTIONS, SCENARIOS } from './scenarios.js';
+import { polishSay } from './speech.js';
+import { checkFields } from './validate.js';
 
 export interface FreightTurnDecision {
   reply: string;
@@ -49,6 +51,7 @@ export class FreightTurnHandler {
   private silence = 0;
   private llmErrors = 0;
   private turns = 0;
+  private readonly rejected = new Map<FreightFieldKey, number>();
   private declinedRecording = false;
 
   constructor(
@@ -84,7 +87,7 @@ export class FreightTurnHandler {
 
   missing(): FreightFieldKey[] {
     return SCENARIOS[this.ctx.scenario]
-      .required(this.collected)
+      .required(this.collected, this.ctx)
       .filter((k) => this.collected[k] === undefined);
   }
 
@@ -98,7 +101,7 @@ export class FreightTurnHandler {
         this.ended = this.outcome;
         return this.say('Sesinizi alamıyorum, sonra tekrar arayalım. İyi günler.', true);
       }
-      return this.say('Alo, sesim geliyor mu?');
+      return this.say('Sesim size ulaşıyor mu?');
     }
     this.silence = 0;
     this.customerSpoke = true;
@@ -129,7 +132,9 @@ export class FreightTurnHandler {
     def: (typeof SCENARIOS)[keyof typeof SCENARIOS],
   ): FreightTurnDecision {
     const before = this.collected;
-    this.collected = { ...before, ...out.fields };
+    // Yanlış duyulmuş plaka/telefon/fiyat kaydedilmez, nazikçe yeniden sorulur.
+    const check = checkFields({ ...before, ...out.fields }, out.fields, this.rejected);
+    this.collected = check.fields;
     const changed = CRITICAL.some((k) => before[k] !== undefined && before[k] !== this.collected[k]);
     if (changed) this.readbackGiven = false;
 
@@ -162,6 +167,8 @@ export class FreightTurnHandler {
     }
     if (this.collected.accepted === false) return this.finish('NOT_INTERESTED');
 
+    if (check.question) return this.say(check.question);
+
     const missing = this.missing();
     if (missing.length === 0) {
       if (!this.readbackGiven) {
@@ -182,14 +189,19 @@ export class FreightTurnHandler {
       this.ctx.scenario === 'CUSTOMER_QUOTE' ? this.ctx.approvedPriceTRY : null,
       ...moneyMentions(userText),
     ];
-    if (!out.say || !pricesAllowed(out.say, allowed)) {
-      if (out.say) logger.warn({ callId: this.ctx.callId }, 'freight: yetkisiz fiyat cümlesi engellendi');
+    const polished = polishSay(out.say, this.lastAgentLine());
+    if (!polished || !pricesAllowed(polished, allowed)) {
+      if (polished) logger.warn({ callId: this.ctx.callId }, 'freight: yetkisiz fiyat cümlesi engellendi');
       const next = missing[0] ? QUESTIONS[missing[0]] : undefined;
       return this.say(
-        `${out.say ? 'Fiyat konusunda ben rakam veremiyorum, yetkilimiz size net bilgi verecek. ' : ''}${next ?? 'Başka eklemek istediğiniz bir şey var mı?'}`,
+        `${polished ? 'Fiyat konusunda ben rakam veremiyorum, yetkilimiz size net bilgi verecek. ' : ''}${next ?? 'Başka eklemek istediğiniz bir şey var mı?'}`,
       );
     }
-    return this.say(out.say);
+    return this.say(polished);
+  }
+
+  private lastAgentLine(): string | undefined {
+    return this.history.filter((t) => t.speaker === 'agent').at(-1)?.text;
   }
 
   private finish(outcome: FreightOutcome): FreightTurnDecision {
@@ -201,8 +213,8 @@ export class FreightTurnHandler {
     const closings: Record<FreightOutcome, string> = {
       COMPLETED: SCENARIOS[this.ctx.scenario].closing,
       NOT_INTERESTED: 'Anladım, vakit ayırdığınız için teşekkür ederim. İyi günler.',
-      CALLBACK: 'Tamamdır, not aldım. İyi günler.',
-      WRONG_PERSON: 'Kusura bakmayın, rahatsız ettim. İyi günler.',
+      CALLBACK: 'Not aldım, sizi tekrar arayacağız. İyi günler.',
+      WRONG_PERSON: 'Rahatsız ettiğim için kusura bakmayın. İyi günler.',
       HUMAN_NEEDED: 'Konuyu yetkilimize iletiyorum, en kısa sürede sizi arayacak. İyi günler.',
       OPT_OUT: 'Anladım, sizi listemizden çıkarıyorum, bir daha aramayacağız. İyi günler.',
       INCOMPLETE: 'İyi günler.',

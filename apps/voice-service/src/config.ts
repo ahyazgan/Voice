@@ -104,6 +104,9 @@ const EnvSchema = z.object({
   AGENT_NAME: z.string().default('Zeynep'),
   COMPANY_NAME: z.string().default('işletmemiz'),
 
+  // Yalnızca gpt-5 ve sonrası: telefonda gecikmemesi için düşük tut (none|minimal|low; modele göre değişir).
+  OPENAI_REASONING_EFFORT: z.string().default('low'),
+
   // --- Nakliye robotu ---
   // Robotun söylediği firma adı; boşsa COMPANY_NAME.
   FREIGHT_COMPANY_NAME: z.string().optional(),

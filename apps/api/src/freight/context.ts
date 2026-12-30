@@ -14,12 +14,14 @@ export function buildContext(
   scenario: FreightScenario,
   contact: Pick<FreightContact, 'name' | 'companyName' | 'phoneE164'>,
   load: Load | null,
+  askWhatsapp = false,
 ): FreightCallContext {
   return {
     callId,
     scenario,
     phoneE164: contact.phoneE164,
     contactName: contact.name,
+    ...(askWhatsapp && (scenario === 'CUSTOMER_QUOTE' || scenario === 'CARRIER_CONFIRM') && { askWhatsapp: true }),
     companyName: contact.companyName,
     load: load && {
       id: load.id,

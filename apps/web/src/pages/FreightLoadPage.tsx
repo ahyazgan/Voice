@@ -3,10 +3,10 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams } from 'react-router-dom';
 import { apiFetch } from '../lib/api.js';
 import {
-  CallBadge, Field, LoadBadge, OfferBadge, SCENARIO, TRACKING, Transcript, price, route, tl,
-  type Contact, type LoadDetail, type Offer,
+  CallBadge, Field, MESSAGE, MessageBadge, LoadBadge, OfferBadge, SCENARIO, TRACKING, Transcript, price, route, tl,
+  type Contact, type LaneHistory, type LoadDetail, type Offer,
 } from '../lib/freight.js';
-import { formatDateTime } from '../lib/format.js';
+import { formatDate, formatDateTime } from '../lib/format.js';
 import { ErrorState, Spinner } from '../components/ui.js';
 
 export function FreightLoadPage() {
@@ -103,8 +103,15 @@ export function FreightLoadPage() {
         </section>
       )}
 
+      {(sourcing || l.status === 'QUOTED') && <PriceMemory id={l.id} />}
       {(sourcing || l.status === 'QUOTED') && (
         <Quote load={l} chosen={chosen} busy={act.isPending} onSend={(b) => run('send-quote', b)} />
+      )}
+
+      {['ACCEPTED', 'ASSIGNED', 'IN_TRANSIT'].includes(l.status) && (
+        <Messages load={l} busy={act.isPending} onSend={(kind) => {
+          if (confirm(`${MESSAGE[kind]} WhatsApp'tan gönderilecek. Kişi WhatsApp mesajı almayı kabul etti mi?`)) run('message', { kind, optIn: true });
+        }} />
       )}
 
       <section className="card">
@@ -133,6 +140,49 @@ export function FreightLoadPage() {
 
 function Fact({ k, v }: { k: string; v: string | null | undefined }) {
   return <div><dt>{k}</dt><dd>{v || <span className="dim">Eksik</span>}</dd></div>;
+}
+
+function PriceMemory({ id }: { id: string }) {
+  const { data: h } = useQuery<LaneHistory>({
+    queryKey: ['freight-prices', id], queryFn: () => apiFetch(`/freight/loads/${id}/price-history`),
+  });
+  if (!h) return null;
+  return (
+    <section className="card">
+      <h3 className="section-title">Bu hatta geçmiş nakliyeci fiyatları</h3>
+      {h.count === 0 ? (
+        <p className="dim" style={{ margin: 0 }}>Henüz geçmiş yok. Robot fiyat topladıkça burada birikecek.</p>
+      ) : (
+        <>
+          <dl className="facts">
+            <Fact k="En düşük" v={tl(h.min)} /><Fact k="Ortanca" v={tl(h.median)} /><Fact k="En yüksek" v={tl(h.max)} />
+            <Fact k="Teklif sayısı" v={String(h.count)} />
+          </dl>
+          <p className="dim">KDV hariç, bu yükün tonajına göre.{h.weak && ' Teklif sayısı az, tek başına karar için kullanma.'}</p>
+          <p className="dim" style={{ marginBottom: 0 }}>Son: {h.recent.map((r) => `${r.carrier} ${tl(r.netTRY)} (${formatDate(r.at)})`).join('; ')}</p>
+        </>
+      )}
+    </section>
+  );
+}
+
+function Messages({ load, busy, onSend }: { load: LoadDetail; busy: boolean; onSend: (kind: string) => void }) {
+  const kinds = load.status === 'ACCEPTED' ? ['QUOTE_ACCEPTED'] : ['QUOTE_ACCEPTED', 'CARRIER_JOB', 'VEHICLE_INFO'];
+  return (
+    <section className="card">
+      <h3 className="section-title">WhatsApp yazılı teyit</h3>
+      {!load.whatsapp && <p className="dim" style={{ margin: 0 }}>WhatsApp henüz bağlı değil. Kurulum: docs/nakliye-robotu.md</p>}
+      {load.whatsapp && kinds.map((k) => {
+        const last = load.messages.find((m) => m.kind === k);
+        return (
+          <div key={k} className="spread" style={{ padding: '6px 0' }}>
+            <span>{MESSAGE[k]} {last && <MessageBadge s={last.status} />} {last?.error && <span className="dim">{last.error}</span>}</span>
+            <button className="btn ghost sm" disabled={busy} onClick={() => onSend(k)}>{last?.status === 'SENT' ? 'Tekrar gönder' : 'Gönder'}</button>
+          </div>
+        );
+      })}
+    </section>
+  );
 }
 
 function AskCarriers({ load, busy, onAsk }: { load: LoadDetail; busy: boolean; onAsk: (ids: string[]) => void }) {

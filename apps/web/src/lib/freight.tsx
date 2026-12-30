@@ -25,7 +25,21 @@ export interface Load {
   trackingStatus: string | null; locationText: string | null; etaText: string | null; customer: Contact | null;
 }
 export interface LoadRow extends Load { asked: number; offered: number }
-export interface LoadDetail extends Load { offers: Offer[]; calls: FreightCall[] }
+export interface FreightMessage {
+  id: string; kind: string; status: 'SENT' | 'FAILED' | 'SKIPPED'; error: string | null; createdAt: string; contact: { name: string };
+}
+export interface LoadDetail extends Load { offers: Offer[]; calls: FreightCall[]; messages: FreightMessage[]; whatsapp: boolean }
+export interface LaneHistory {
+  count: number; min: number | null; median: number | null; max: number | null; weak: boolean;
+  recent: { netTRY: number; carrier: string; at: string }[];
+}
+export const MESSAGE: Record<string, string> = {
+  QUOTE_ACCEPTED: 'Müşteriye teklif teyidi', CARRIER_JOB: 'Nakliyeciye iş teyidi', VEHICLE_INFO: 'Müşteriye araç bilgisi',
+};
+const MESSAGE_STATUS: Record<FreightMessage['status'], [string, string]> = {
+  SENT: ['Gönderildi', 'ok'], FAILED: ['Gönderilemedi', 'danger'], SKIPPED: ['Gönderilmedi', 'warn'],
+};
+export const MessageBadge = ({ s }: { s: FreightMessage['status'] }) => <Badge v={MESSAGE_STATUS[s]} />;
 
 const LOAD_STATUS: Record<LoadStatus, [string, string]> = {
   NEW: ['Yeni talep', 'info'], SOURCING: ['Fiyat toplanıyor', 'info'], QUOTED: ['Müşteri onayı bekleniyor', 'warn'],

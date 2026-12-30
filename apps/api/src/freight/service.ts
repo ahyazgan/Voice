@@ -16,6 +16,7 @@ import { prisma } from '../db/index.js';
 import { isWithinWindow, nextWindowStart, parseWindowConfig, zonedParts } from '../scheduling/callWindow.js';
 import { blockReason, buildContext } from './context.js';
 import { enqueueFreight } from './queue.js';
+import { sendFreightMessage, whatsappEnabled } from './whatsapp.js';
 
 const TZ = env.CALL_DEFAULT_TIMEZONE;
 const windowCfg = parseWindowConfig(env);
@@ -110,7 +111,7 @@ export async function processFreightCall(id: string, now = new Date()): Promise<
   }
 
   try {
-    await runVoiceCall(buildContext(id, scenario, contact, call.load));
+    await runVoiceCall(buildContext(id, scenario, contact, call.load, whatsappEnabled() && !contact.waOptIn));
   } catch (err) {
     // Sonuç (finalize) çoktan geldiyse üzerine yazma.
     await prisma.freightCall.updateMany({
@@ -180,6 +181,7 @@ export async function finalizeFreightCall(
   });
 
   if (!result) return { applied: false };
+  await sendConfirmations(result.loadId, result.contactId, body);
   if (
     body.outcome === 'NO_ANSWER' &&
     result.direction === 'OUTBOUND' &&
@@ -196,6 +198,24 @@ export async function finalizeFreightCall(
     return { applied: true, retry };
   }
   return { applied: true };
+}
+
+/** Onaylanan iş için yazılı teyit: müşteriye fiyat, nakliyeciye iş, müşteriye araç bilgisi. */
+async function sendConfirmations(loadId: string | null, contactId: string | null, body: FreightFinalize): Promise<void> {
+  const relevant = body.scenario === 'CUSTOMER_QUOTE' || body.scenario === 'CARRIER_CONFIRM';
+  if (!relevant || body.outcome !== 'COMPLETED' || !loadId || !contactId || !whatsappEnabled()) return;
+  const [load, contact] = await Promise.all([
+    prisma.load.findUnique({ where: { id: loadId }, include: { customer: true } }),
+    prisma.freightContact.findUnique({ where: { id: contactId } }),
+  ]);
+  if (!load || !contact) return;
+  if (body.scenario === 'CUSTOMER_QUOTE') {
+    if (load.status === 'ACCEPTED') await sendFreightMessage('QUOTE_ACCEPTED', load, contact);
+    return;
+  }
+  if (load.status !== 'ASSIGNED') return;
+  await sendFreightMessage('CARRIER_JOB', load, contact);
+  if (load.customer) await sendFreightMessage('VEHICLE_INFO', load, load.customer);
 }
 
 /** Yük alanlarından yalnızca konuşmada GEÇENLERİ döndürür (eskiyi boşla ezme). */
@@ -233,6 +253,9 @@ async function applyOutcome(
   }
   if (outcome === 'OPT_OUT' && call.contactId) {
     await tx.freightContact.update({ where: { id: call.contactId }, data: { doNotCall: true } });
+  }
+  if (f.whatsappOk !== undefined && call.contactId) {
+    await tx.freightContact.update({ where: { id: call.contactId }, data: { waOptIn: f.whatsappOk } });
   }
   if (!call.loadId) return;
   const load = { id: call.loadId };

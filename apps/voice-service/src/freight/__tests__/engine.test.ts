@@ -28,7 +28,8 @@ describe('CARRIER_OFFER — nakliyeciye iş sorma', () => {
       { say: 'bye', signal: 'COMPLETE' },
     ]);
     expect(h.opening).toContain('yapay zekâ asistanı');
-    expect(h.opening).toContain('Körfez – Ankara');
+    expect(h.opening.endsWith('Mehmet Kaya ile mi görüşüyorum?')).toBe(true);
+    expect(h.opening).not.toContain('Körfez'); // iş, doğru kişi anlaşılmadan söylenmez
     await h.handle('anlat');
     await h.handle('170 bine giderim');
     const rb = await h.handle('artı KDV, araç yarın sabah hazır');
@@ -87,7 +88,7 @@ describe('INBOUND — gelen arama', () => {
     ]);
     await h.handle('yük taşıtacağım');
     const rb = await h.handle('Gebze Bursa 28 ton çimento 2 Ocak, ben Ali Demir');
-    expect(rb.reply).toContain('Gebze yükleme');
+    expect(rb.reply).toContain("Gebze'den Bursa'ya");
     expect(rb.reply).toContain('28 ton');
     await h.handle('doğru');
     expect(h.outcome).toBe('COMPLETED');
@@ -141,7 +142,7 @@ describe('CUSTOMER_QUOTE — teklif iletme', () => {
     const { h } = handler(quote, [{ signal: 'COMPLETE', fields: { accepted: true } }, { signal: 'COMPLETE' }]);
     const d = await h.handle('tamam');
     expect(d.shouldHangup).toBe(false);
-    expect(d.reply).toContain('Onaylıyor musunuz');
+    expect(d.reply).toContain('onaylıyor musunuz');
     await h.handle('onaylıyorum');
     expect(h.outcome).toBe('COMPLETED');
   });
@@ -185,7 +186,7 @@ describe('ortak güvenlik', () => {
 
   it('her senaryo: zorunlu alanlar şemada var, özet eksiksiz alanla patlamaz', () => {
     for (const s of FreightScenarioSchema.options) {
-      for (const k of SCENARIOS[s].required({})) expect(FREIGHT_FIELD_KEYS).toContain(k);
+      for (const k of SCENARIOS[s].required({}, ctx({ scenario: s, askWhatsapp: true }))) expect(FREIGHT_FIELD_KEYS).toContain(k);
       expect(buildFreightSchema(SCENARIOS[s].signals).properties.fields.required).toEqual(FREIGHT_FIELD_KEYS);
     }
   });

@@ -45,10 +45,14 @@ Retell kendi hatlarından Türkiye'yi aramıyor; **SIP trunk destekleyen bir Tü
 numara** alıp Retell'e "custom telephony" ile bağla. Operatöre sor: yurt dışı SIP sunucusuna
 gelen + giden yönlendirme, eşzamanlı görüşme sayısı, otomatik arama için izin.
 
-1. Retell'de agent aç: tip **Custom LLM**, dil **Turkish**, Türkçe bir ses.
-   `llm_websocket_url` = `wss://<sunucu>/llm-websocket/<INBOUND_WS_TOKEN>` — Retell sonuna
-   `/{call_id}` ekler. Token'ı uzun ve rastgele seç, bu adresi kimseyle paylaşma.
-2. Agent ayarında sesli mesaj (voicemail) algılamayı aç: telesekretere konuşmasın.
+1. Türkçe agent'ı hazır ayarlarla kur (nakliye kelimeleri, konuşma hızı, telesekreter algılama dahil):
+   ```bash
+   pnpm --filter @voice/voice-service retell:setup voices    # sesleri dinle, birini seç
+   pnpm --filter @voice/voice-service retell:setup preview   # ayarı gör
+   pnpm --filter @voice/voice-service retell:setup apply     # Retell'e gönder
+   ```
+   Bağlantı adresi gizli token içerir, kimseyle paylaşma.
+2. Sesi mutlaka **telefondan** dinle: kulaklıkta güzel gelen ses hatta boğuk olabilir.
 3. Numaranın hem outbound hem inbound agent'ı olarak bunu seç; izinli ülkelere TR ekle.
 4. `.env`: `ORCHESTRATION_PROVIDER=retell`, `RETELL_*`, `FREIGHT_INBOUND_ENABLED=true`.
 5. Önce kendi telefonunu nakliyeci olarak ekleyip dene.
@@ -63,6 +67,28 @@ curl -X POST https://<api>/api/freight/leads -H "x-lead-secret: $FREIGHT_LEAD_SE
   -d '{"name":"Ali Demir","phoneE164":"05330000009","cargoType":"motorin","tonnageTon":25,"pickup":"Körfez","dropoff":"Ankara"}'
 ```
 
+## 5. Konuşma kalitesi
+
+Robotun ağzından çıkan her cümle iki denetimden geçer:
+
+- `freight/speech.ts`: tek seferde tek soru, kısa cümle, dolgu/argo yok, aynı cümleyi tekrarlamaz.
+- `shared/speechTr.ts`: plaka, telefon, para, tarih, saat, KDV ve yer adı ekleri doğru okunur
+  ("Uşak'tan Muş'a", "kırk bir, a be ce, yüz yirmi üç").
+
+Yanlış duyulabilen bilgiler `freight/validate.ts` ile kontrol edilir: geçersiz plaka ve eksik telefon
+yeniden sorulur, "yüz yetmiş" denirse "170 bin TL mi?" diye netleştirilir.
+
+Yanlış okunan bir kelime duyarsan `speech.test.ts` içine satır olarak ekle, sonra düzelt: bir daha bozulmaz.
+
+## 6. WhatsApp yazılı teyit
+
+Meta Business hesabında üç **utility** şablonu (dil: Türkçe) onaylat, `WHATSAPP_*` ayarlarını doldur.
+Ayar yoksa robot WhatsApp'tan hiç söz etmez; varsa izni telefonda sorar.
+
+- `teklif_teyidi`: Sayın {{1}}, {{2}} numaralı işiniz için onayınızı aldık. Güzergâh: {{3}}. Yük: {{4}}. Yükleme: {{5}}. Fiyat: {{6}}. Bir yanlışlık varsa bu mesaja yanıt verebilirsiniz.
+- `is_teyidi`: Sayın {{1}}, {{2}} numaralı iş size verilmiştir. Güzergâh: {{3}}. Yük: {{4}}. Yükleme: {{5}}. Araç: {{6}}. Yükleme detaylarını yetkilimiz iletecektir.
+- `arac_bilgisi`: Sayın {{1}}, {{2}} numaralı işinizin aracı belli oldu. Güzergâh: {{3}}. Plaka: {{4}}. Şoför: {{5}}, telefon {{6}}.
+
 ## Canlıya almadan önce
 
 - **Ses kaydı:** Bu proje nakliye aramalarında ses dosyası saklamaz, konuşma dökümü saklar
@@ -76,4 +102,5 @@ curl -X POST https://<api>/api/freight/leads -H "x-lead-secret: $FREIGHT_LEAD_SE
 
 - Vapi yalnızca giden aramada çalışır; gelen arama ve yetkiliye aktarma Retell'dedir.
 - `VOICE_MODE=cascade` nakliyeyi desteklemez.
-- Kişiye SMS/WhatsApp yazılı teyit gönderimi yok.
+- WhatsApp'a gelen yanıtlar panele düşmez; Meta'nın gelen kutusundan okunur.
+- Fiyat hafızası öneri gösterir, fiyatı kendisi belirlemez.

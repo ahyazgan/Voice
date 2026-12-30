@@ -13,13 +13,14 @@ import type {
   FreightScenario,
   FreightSignal,
 } from '@voice/shared';
+import { spokenPlace, spokenRoute, withCase } from '@voice/shared';
 import { env } from '../config.js';
 
 export interface ScenarioDef {
   opening: (ctx: FreightCallContext) => string;
   task: string;
   /** Bu bilgiler alınmadan arama "tamamlandı" sayılmaz (kodla zorlanır). */
-  required: (f: FreightFields) => readonly FreightFieldKey[];
+  required: (f: FreightFields, ctx: FreightCallContext) => readonly FreightFieldKey[];
   signals: readonly FreightSignal[];
   /** Kapanıştan önce geri okunan özet. */
   readback: (f: FreightFields, ctx: FreightCallContext) => string;
@@ -28,18 +29,23 @@ export interface ScenarioDef {
 
 export const companyName = (): string => env.FREIGHT_COMPANY_NAME || env.COMPANY_NAME;
 
-const RECORDING = 'Görüşmemiz kayıt altına alınabilir, istemezseniz söylemeniz yeterli.';
-const greet = (ctx: FreightCallContext): string =>
-  ctx.contactName ? `Merhaba, ${ctx.contactName} ile mi görüşüyorum?` : 'Merhaba, iyi günler.';
-const intro = (): string => `Ben ${companyName()} adına arayan yapay zekâ asistanı ${env.AGENT_NAME}.`;
+const RECORDING = 'Görüşmemiz kayıt altına alınabilir.';
+/**
+ * Giden aramada açılış: kendini tanıt, kaydı bildir, SON cümlede kişiyi sor ve SUS.
+ * İşin konusu ve fiyat, doğru kişiyle görüşüldüğü anlaşıldıktan sonra söylenir.
+ */
+const outboundOpening = (ctx: FreightCallContext): string =>
+  `Merhaba, iyi günler. Ben ${companyName()} adına arayan yapay zekâ asistanı ${env.AGENT_NAME}. ${RECORDING} ` +
+  (ctx.contactName ? `${ctx.contactName} ile mi görüşüyorum?` : 'Kısa bir konu için müsait misiniz?');
 
 const ALWAYS: readonly FreightSignal[] = [
   'CONTINUE', 'COMPLETE', 'CALLBACK', 'WRONG_PERSON', 'HUMAN', 'OPT_OUT', 'RECORDING_DECLINED',
 ];
 
 export function routeText(load?: FreightLoadBrief | null): string {
-  if (load?.pickup && load.dropoff) return `${load.pickup} – ${load.dropoff}`;
-  return load?.pickup ?? load?.dropoff ?? '';
+  if (load?.pickup && load.dropoff) return spokenRoute(load.pickup, load.dropoff);
+  if (load?.pickup) return `${withCase(spokenPlace(load.pickup), 'dan')} yapılacak`;
+  return load?.dropoff ? `${withCase(spokenPlace(load.dropoff), 'a')} yapılacak` : '';
 }
 
 export function formatTL(n: number): string {
@@ -54,19 +60,16 @@ export function priceText(price: number, unit?: string | null, vatIncluded?: boo
   );
 }
 
-const join = (parts: (string | false | undefined | null)[]): string => parts.filter(Boolean).join(', ');
-
 const intakeRequired: readonly FreightFieldKey[] = [
   'pickup', 'dropoff', 'cargoType', 'tonnageTon', 'loadDate', 'contactName',
 ];
 const intakeReadback = (f: FreightFields): string =>
-  `Şöyle not aldım: ${join([
-    `${f.pickup} yükleme`,
-    `${f.dropoff} boşaltma`,
-    f.cargoType,
-    f.tonnageTon !== undefined && `${f.tonnageTon.toLocaleString('tr-TR')} ton`,
-    `yükleme zamanı ${f.loadDate}`,
-  ])}. Doğru mu?`;
+  `Bilgileri teyit edeyim: ${spokenRoute(f.pickup!, f.dropoff!)}, ` +
+  `${f.tonnageTon!.toLocaleString('tr-TR')} ton ${f.cargoType}, yükleme zamanı ${f.loadDate}. Doğru mudur?`;
+
+/** İzin sorusu en sona kalır: önce iş konuşulur. */
+const withWhatsapp = (keys: readonly FreightFieldKey[], ctx: FreightCallContext): readonly FreightFieldKey[] =>
+  ctx.askWhatsapp ? [...keys, 'whatsappOk'] : keys;
 
 const INTAKE_TASK = `Müşterinin taşıtacağı yükü öğren: yükleme yeri (il + ilçe/tesis), boşaltma yeri, yükün
 cinsi, tonajı, yükleme tarihi ve arayanın adı. Söylerse araç tipi, firma adı ve özel şartları da al.
@@ -96,15 +99,14 @@ export const SCENARIOS: Record<FreightScenario, ScenarioDef> = {
       f.callerRole === 'CUSTOMER'
         ? intakeReadback(f)
         : f.callerRole === 'CARRIER'
-          ? `Sizi ${f.contactName}, ${f.vehicleType}, çalıştığınız bölge ${f.regions} olarak not aldım. Doğru mu?`
-          : `Notunuzu aldım: ${f.notes}. Yetkilimize iletiyorum, doğru mu?`,
+          ? `Sizi ${f.contactName}, ${f.vehicleType}, çalıştığınız bölge ${f.regions} olarak not aldım. Doğru mudur?`
+          : `Notunuzu şöyle aldım: ${f.notes}. Yetkilimize bu şekilde ileteyim mi?`,
     closing: 'Teşekkür ederim, bilgileri aldım. Yetkili arkadaşımız en kısa sürede size dönecek. İyi günler.',
   },
 
   CUSTOMER_INTAKE: {
-    opening: (ctx) =>
-      `${greet(ctx)} ${intro()} ${RECORDING} Sitemizden bıraktığınız nakliye talebi için arıyorum, müsait misiniz?`,
-    task: `Müşteri web sitemizden talep bıraktı. YÜK bölümünde dolu olan bilgileri tekrar sorma, teyit et;
+    opening: outboundOpening,
+    task: `Önce "Sitemizden bıraktığınız nakliye talebi için arıyorum" de. Müşteri web sitemizden talep bıraktı. YÜK bölümünde dolu olan bilgileri tekrar sorma, teyit et;
 eksikleri tamamla. ${INTAKE_TASK}
 Talepten vazgeçtiyse NOT_INTERESTED.`,
     required: () => intakeRequired,
@@ -114,9 +116,7 @@ Talepten vazgeçtiyse NOT_INTERESTED.`,
   },
 
   CARRIER_OFFER: {
-    opening: (ctx) =>
-      `${greet(ctx)} ${intro()} ${RECORDING} ` +
-      `${routeText(ctx.load) ? `${routeText(ctx.load)} arası` : 'Elimizde'} bir taşıma işimiz var, kısaca anlatabilir miyim?`,
+    opening: outboundOpening,
     task: `Nakliyeciye YÜK bölümündeki işi kısaca anlat ve gidip gidemeyeceğini sor. Gidebiliyorsa:
 - fiyatını al (priceTRY tam TL; "170 bin" = 170000),
 - fiyat TOPLAM mı TON BAŞI mı (priceUnit), KDV dahil mi hariç mi (vatIncluded),
@@ -128,44 +128,38 @@ döneceğiz" de. Fiyat belirsizse ("yüz yetmiş" → 170 bin mi?) mutlaka netle
     signals: [...ALWAYS, 'NOT_INTERESTED'],
     readback: (f) =>
       `Teyit edeyim: fiyatınız ${priceText(f.priceTRY!, f.priceUnit, f.vatIncluded)}. ` +
-      `Araç uygunluğu: ${f.availableAt}. Doğru mu?`,
+      `Aracınız için ${f.availableAt} dediniz. Doğru mudur?`,
     closing: 'Teşekkür ederim, fiyatınızı yetkilimize iletiyorum. Uygun olursa size döneceğiz. Hayırlı işler.',
   },
 
   CUSTOMER_QUOTE: {
-    // Fiyat, doğru kişi olduğu anlaşılmadan söylenmez → açılışta YOK.
-    opening: (ctx) =>
-      `${greet(ctx)} ${intro()} ${RECORDING} ` +
-      `${routeText(ctx.load) ? `${routeText(ctx.load)} taşıma talebiniz` : 'Nakliye talebiniz'} için teklifimiz hazır, müsait misiniz?`,
+    opening: outboundOpening,
     task: `Doğru kişiyle görüştüğünü anlayınca ONAYLI FİYAT bölümündeki teklifi AYNEN söyle ve kabul edip etmediğini sor.
 Kabul ederse accepted=true. Reddederse accepted=false ve NOT_INTERESTED.
 İndirim isterse: pazarlık YAPMA, indirim sözü verme; ne düşündüğünü sor, rakamı counterOfferTRY alanına yaz ve
 yetkiliye ileteceğini söyle.`,
-    required: () => ['accepted'],
+    required: (_f, ctx) => withWhatsapp(['accepted'], ctx),
     signals: [...ALWAYS, 'NOT_INTERESTED'],
     readback: (_f, ctx) =>
-      `Teklifimizi, yani ${priceText(ctx.approvedPriceTRY!, ctx.approvedPriceUnit, ctx.approvedVatIncluded)}, ` +
-      `kabul ettiğinizi not alıyorum. Onaylıyor musunuz?`,
+      `Teyit edeyim: teklifimiz ${priceText(ctx.approvedPriceTRY!, ctx.approvedPriceUnit, ctx.approvedVatIncluded)}. ` +
+      `Bu fiyatla onaylıyor musunuz?`,
     closing: 'Teşekkür ederim, onayınızı aldım. Yazılı teyit ve araç bilgisi için yetkilimiz size dönecek. İyi günler.',
   },
 
   CARRIER_CONFIRM: {
-    opening: (ctx) =>
-      `${greet(ctx)} ${intro()} ${RECORDING} ` +
-      `${routeText(ctx.load)} işi için verdiğiniz fiyat uygun bulundu, araç bilgilerinizi alabilir miyim?`,
-    task: `İş bu nakliyeciye verilmek isteniyor. Hâlâ gidebileceğini doğrula (accepted=true) ve plaka, şoför adı,
+    opening: outboundOpening,
+    task: `Önce verdiği fiyatın uygun bulunduğunu söyle. İş bu nakliyeciye verilmek isteniyor. Hâlâ gidebileceğini doğrula (accepted=true) ve plaka, şoför adı,
 şoför telefonunu al. Plakayı ve telefonu harf/rakam eksiksiz yaz. Artık gidemiyorsa accepted=false ve NOT_INTERESTED.
 Fiyatı değiştirmek isterse HUMAN.`,
-    required: () => ['accepted', 'plate', 'driverName', 'driverPhone'],
+    required: (_f, ctx) => withWhatsapp(['accepted', 'plate', 'driverName', 'driverPhone'], ctx),
     signals: [...ALWAYS, 'NOT_INTERESTED'],
     readback: (f) =>
-      `Teyit edeyim: plaka ${f.plate}, şoför ${f.driverName}, telefon ${f.driverPhone}. Doğru mu?`,
+      `Teyit edeyim: plaka ${f.plate}, şoför ${f.driverName}, telefon ${f.driverPhone}. Doğru mudur?`,
     closing: 'Teşekkür ederim, bilgileri aldım. Yükleme detaylarını yetkilimiz iletecek. Hayırlı yolculuklar.',
   },
 
   LOAD_TRACKING: {
-    opening: (ctx) =>
-      `${greet(ctx)} ${intro()} ${RECORDING} ${routeText(ctx.load)} yükünün durumunu soracaktım, müsait misiniz?`,
+    opening: outboundOpening,
     task: `Yükün durumunu öğren (trackingStatus): NOT_LOADED (yüklenmedi), LOADED (yüklendi, çıkmadı),
 ON_ROAD (yolda), DELIVERED (teslim edildi), PROBLEM (arıza, kaza, bekleme, evrak sorunu).
 Teslim edilmediyse nerede olduğunu (locationText) ve tahmini varışını (etaText) al. Sorun varsa notes alanına yaz.
@@ -179,9 +173,9 @@ Teslim edilmediyse nerede olduğunu (locationText) ve tahmini varışını (etaT
     signals: ALWAYS,
     readback: (f) =>
       f.trackingStatus === 'DELIVERED'
-        ? 'Yükün teslim edildiğini not alıyorum, doğru mu?'
-        : `Şöyle not aldım: konum ${f.locationText}${f.etaText ? `, tahmini varış ${f.etaText}` : ''}` +
-          `${f.notes ? `, not: ${f.notes}` : ''}. Doğru mu?`,
+        ? 'Yükün teslim edildiğini not alıyorum. Doğru mudur?'
+        : `Bulunduğunuz yeri ${f.locationText}${f.etaText ? `, tahmini varışınızı ${f.etaText}` : ''} olarak not aldım.` +
+          `${f.notes ? ` Notunuz: ${f.notes}.` : ''} Doğru mudur?`,
     closing: 'Teşekkür ederim, bilgileri ilettim. Hayırlı yolculuklar.',
   },
 };
@@ -201,6 +195,7 @@ export const QUESTIONS: Partial<Record<FreightFieldKey, string>> = {
   vatIncluded: 'Fiyatınıza KDV dahil mi, hariç mi?',
   availableAt: 'Aracınız ne zaman yüklemeye hazır olur?',
   accepted: 'Bu işi onaylıyor musunuz?',
+  whatsappOk: 'Yazılı teyidi WhatsApp üzerinden göndermemizi ister misiniz?',
   plate: 'Araç plakasını alabilir miyim?',
   driverName: 'Şoförün adı nedir?',
   driverPhone: 'Şoförün telefon numarası nedir?',

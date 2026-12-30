@@ -67,6 +67,8 @@ export const FreightFieldsSchema = z.object({
   counterOfferTRY: priceTRY.optional(),
   availableAt: text.optional(),
   accepted: z.boolean().optional(),
+  /** WhatsApp'tan yazılı teyit almayı kabul etti mi (yalnızca açıkça sorulup yanıtlanırsa). */
+  whatsappOk: z.boolean().optional(),
   plate: text.optional(),
   driverName: text.optional(),
   driverPhone: text.optional(),
@@ -126,6 +128,8 @@ export const FreightCallContextSchema = z.object({
   approvedPriceTRY: z.number().int().positive().nullish(),
   approvedPriceUnit: z.enum(['TOTAL', 'PER_TON']).nullish(),
   approvedVatIncluded: z.boolean().nullish(),
+  /** true: robot yazılı teyit için WhatsApp izni sorar. Kapalıysa hiç söz etmez. */
+  askWhatsapp: z.boolean().nullish(),
 });
 export type FreightCallContext = z.infer<typeof FreightCallContextSchema>;
 
