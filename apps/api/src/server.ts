@@ -4,7 +4,7 @@ import { createCallWorker, closeQueue } from './queue/index.js';
 import { processCallJob } from './worker/processor.js';
 import { reapStuckCalls } from './worker/reaper.js';
 import { createFreightWorker, closeFreightQueue } from './freight/queue.js';
-import { processFreightCall, purgeFreightTranscripts, reapFreightCalls } from './freight/service.js';
+import { processFreightCall, purgeFreightTranscripts, reapFreightCalls, recoverLostCalls } from './freight/service.js';
 import { prisma } from './db/index.js';
 import { runRetention } from './retention/retention.js';
 
@@ -50,6 +50,11 @@ const sweepStuckCalls = (): void => {
     })
     .catch((err) => app.log.warn({ err }, 'stuck-call reaper failed'));
   void reapFreightCalls(env.CALL_TIMEOUT_MS).catch((err) => app.log.warn({ err }, 'freight reaper failed'));
+  void recoverLostCalls()
+    .then((n) => {
+      if (n > 0) app.log.warn({ recovered: n }, 'kuyruktan düşmüş nakliye aramaları geri alındı');
+    })
+    .catch((err) => app.log.warn({ err }, 'freight recovery failed'));
 };
 sweepStuckCalls();
 const reaperTimer = setInterval(sweepStuckCalls, env.REAPER_INTERVAL_MS);

@@ -14,12 +14,19 @@ import {
 import { env } from '../config.js';
 import { prisma } from '../db/index.js';
 import { isWithinWindow, nextWindowStart, parseWindowConfig, zonedParts } from '../scheduling/callWindow.js';
-import { blockReason, buildContext } from './context.js';
-import { enqueueFreight } from './queue.js';
+import { parseCallback } from './callback.js';
+import { UNKNOWN_NAME, VALID_STATUS, blockReason, buildContext, knownName } from './context.js';
+import { enqueueFreight, queuedFreightIds } from './queue.js';
 import { sendFreightMessage, whatsappEnabled } from './whatsapp.js';
 
 const TZ = env.CALL_DEFAULT_TIMEZONE;
 const windowCfg = parseWindowConfig(env);
+/** Sürekli "sonra arayın" diyen kişi sonsuza dek aranmasın. */
+const MAX_CALLBACK_ATTEMPTS = 4;
+/** Kuyruktan düşen arama bundan eskiyse artık yapılmaz. */
+const LOST_CALL_MAX_AGE_MS = 24 * 3_600_000;
+/** Cevapsız aramamıza bu süre içinde dönen kişiyle kaldığımız işten devam edilir. */
+const RETURN_CALL_WINDOW_MS = 24 * 3_600_000;
 
 export interface PlannedCall {
   id: string;
@@ -84,7 +91,22 @@ export async function planCall(
     },
   });
   if (!reason) await enqueueFreight(call.id, delay);
+  else if (contact.doNotCall) await alertNotReached(args.scenario, args.loadId, 'Kişi aranmak istemiyor, robot arayamaz');
   return { id: call.id, status, scheduledFor: reason ? null : at, reason };
+}
+
+const NOT_REACHED: Partial<Record<FreightScenario, string>> = {
+  CUSTOMER_INTAKE: 'Müşteriye ulaşılamadı, talep eksik',
+  CUSTOMER_QUOTE: 'Müşteriye ulaşılamadı, teklif iletilemedi',
+  CARRIER_CONFIRM: 'Nakliyeciye ulaşılamadı, araç bilgisi alınamadı',
+  LOAD_TRACKING: 'Nakliyeciye ulaşılamadı, yükün durumu bilinmiyor',
+};
+
+/** Robot pes etti: iş sessizce beklemesin, panelde uyar. (Nakliyeci teklifleri listede zaten görünür.) */
+async function alertNotReached(scenario: FreightScenario, loadId: string | null, text = NOT_REACHED[scenario]): Promise<void> {
+  const statuses = VALID_STATUS[scenario];
+  if (!loadId || !text || !statuses || !NOT_REACHED[scenario]) return;
+  await prisma.load.updateMany({ where: { id: loadId, status: { in: [...statuses] } }, data: { attention: text } });
 }
 
 /** Yerel (İstanbul) günün başlangıcı, UTC olarak. */
@@ -135,6 +157,7 @@ export async function processFreightCall(id: string, now = new Date()): Promise<
   }
   if (claim === 'limit') {
     await prisma.freightCall.update({ where: { id }, data: { status: 'SKIPPED', reason: 'Günlük arama sınırı doldu' } });
+    await alertNotReached(scenario, call.loadId);
     return;
   }
 
@@ -142,10 +165,11 @@ export async function processFreightCall(id: string, now = new Date()): Promise<
     await runVoiceCall(buildContext(id, scenario, contact, call.load, whatsappEnabled() && !contact.waOptIn));
   } catch (err) {
     // Sonuç (finalize) çoktan geldiyse üzerine yazma.
-    await prisma.freightCall.updateMany({
+    const failed = await prisma.freightCall.updateMany({
       where: { id, status: 'RUNNING' },
       data: { status: 'FAILED', endedAt: new Date(), reason: 'Arama başlatılamadı' },
     });
+    if (failed.count) await alertNotReached(scenario, call.loadId);
     throw err;
   }
 }
@@ -182,6 +206,7 @@ type Tx = Prisma.TransactionClient;
 export async function finalizeFreightCall(
   id: string,
   body: FreightFinalize,
+  now = new Date(),
 ): Promise<{ applied: boolean; retry?: PlannedCall }> {
   const phone = body.phoneE164 ? normalizePhoneE164(body.phoneE164) : null;
 
@@ -204,18 +229,24 @@ export async function finalizeFreightCall(
       await tx.freightCall.create({ data: { id, scenario: 'INBOUND', direction: 'INBOUND', phoneE164: phone, ...done } });
     }
     const call = await tx.freightCall.findUniqueOrThrow({ where: { id } });
-    const current = await applyOutcome(tx, call, body, phone);
-    return { ...call, current };
+    const callbackAt =
+      body.outcome === 'CALLBACK' && body.scenario !== 'INBOUND' && call.attempt < MAX_CALLBACK_ATTEMPTS
+        ? parseCallback(body.fields.callbackAt, now, TZ)
+        : null;
+    const current = await applyOutcome(tx, call, body, phone, callbackAt !== null);
+    return { ...call, current, callbackAt };
   });
 
   if (!result) return { applied: false };
   if (result.current) await sendConfirmations(result.loadId, result.contactId, body);
-  if (
-    body.outcome === 'NO_ANSWER' &&
-    result.direction === 'OUTBOUND' &&
-    result.contactId &&
-    result.attempt < env.FREIGHT_MAX_ATTEMPTS
-  ) {
+  if (!result.current || !result.contactId || !result.loadId || body.scenario === 'INBOUND') return { applied: true };
+
+  const noAnswer = body.outcome === 'NO_ANSWER';
+  const notBefore =
+    noAnswer && result.direction === 'OUTBOUND' && result.attempt < env.FREIGHT_MAX_ATTEMPTS
+      ? new Date(now.getTime() + env.FREIGHT_RETRY_MINUTES * 60_000)
+      : result.callbackAt;
+  if (notBefore) {
     // Bu arama sürerken panelden yenisi istendiyse (ör. fiyat değişti) ikinci kez arama.
     const pending = await prisma.freightCall.count({
       where: {
@@ -228,10 +259,11 @@ export async function finalizeFreightCall(
       contactId: result.contactId,
       loadId: result.loadId,
       attempt: result.attempt + 1,
-      notBefore: new Date(Date.now() + env.FREIGHT_RETRY_MINUTES * 60_000),
-    });
+      notBefore,
+    }, now);
     return { applied: true, retry };
   }
+  if (noAnswer) await alertNotReached(body.scenario, result.loadId);
   return { applied: true };
 }
 
@@ -299,6 +331,7 @@ async function applyOutcome(
   call: { id: string; loadId: string | null; contactId: string | null },
   body: FreightFinalize,
   phone: string | null,
+  willCallBack: boolean,
 ): Promise<boolean> {
   const f = body.fields;
   const { outcome } = body;
@@ -313,10 +346,14 @@ async function applyOutcome(
   if (f.whatsappOk !== undefined && call.contactId) {
     await tx.freightContact.update({ where: { id: call.contactId }, data: { waOptIn: f.whatsappOk } });
   }
+  if (f.contactName && call.contactId && body.scenario === 'CUSTOMER_INTAKE') {
+    await tx.freightContact.updateMany({ where: { id: call.contactId, name: UNKNOWN_NAME }, data: { name: f.contactName } });
+  }
   if (!call.loadId) return true;
   const load = { id: call.loadId };
+  // Robot söz verilen saatte kendisi arayacaksa uyarıya gerek yok.
   const note = (text: string | undefined): { attention: string } | Record<string, never> =>
-    text ? { attention: text + (f.callbackAt ? `: ${f.callbackAt}` : '') } : {};
+    text && !willCallBack ? { attention: text + (f.callbackAt ? `: ${f.callbackAt}` : '') } : {};
 
   switch (body.scenario) {
     case 'CUSTOMER_INTAKE':
@@ -450,7 +487,7 @@ async function applyInbound(tx: Tx, call: { id: string }, body: FreightFinalize,
       where: { phoneE164: phone },
       create: {
         type: isCarrier ? 'CARRIER' : 'CUSTOMER',
-        name: f.contactName ?? 'İsim alınamadı',
+        name: f.contactName ?? UNKNOWN_NAME,
         phoneE164: phone,
         companyName: f.companyName ?? null,
         vehicleTypes: isCarrier ? (f.vehicleType ?? null) : null,
@@ -465,6 +502,9 @@ async function applyInbound(tx: Tx, call: { id: string }, body: FreightFinalize,
       },
     });
     contactId = contact.id;
+    if (f.contactName && contact.name === UNKNOWN_NAME) {
+      await tx.freightContact.update({ where: { id: contact.id }, data: { name: f.contactName } });
+    }
   }
 
   let loadId: string | null = null;
@@ -479,38 +519,111 @@ async function applyInbound(tx: Tx, call: { id: string }, body: FreightFinalize,
     });
     loadId = load.id;
   }
-  if (contactId || loadId) {
-    await tx.freightCall.update({ where: { id: call.id }, data: { contactId, loadId } });
-  }
+  // Yüke bağlanmayan (şikâyet, not, "yetkiliyle görüşeyim") aramada robot "dönülecek" der: panelde görünsün.
+  const owed = !loadId && (f.callerRole === 'OTHER' || body.outcome === 'HUMAN_NEEDED' || body.outcome === 'CALLBACK')
+    && body.outcome !== 'OPT_OUT' && body.outcome !== 'NO_ANSWER';
+  const data = {
+    ...(contactId && { contactId }),
+    ...(loadId && { loadId }),
+    ...(!callerPhone && phone && { phoneE164: phone }),
+    ...(owed && { reason: `Yetkili dönüşü bekliyor${f.callbackAt ? ` (${f.callbackAt})` : ''}` }),
+  };
+  if (Object.keys(data).length) await tx.freightCall.update({ where: { id: call.id }, data });
 }
 
-/** Gelen arama başladı: kaydı aç, arayanı tanıyorsak adını robota ver. */
-export async function openInbound(callId: string, rawPhone: string | undefined): Promise<FreightCallContext> {
+/** Kişiye son aramamız sonuçsuz kaldıysa o iş: kendisi geri dönünce kaldığımız yerden devam edilir. */
+async function unfinishedCall(contact: FreightContact, now: Date) {
+  const last = await prisma.freightCall.findFirst({
+    where: {
+      contactId: contact.id, direction: 'OUTBOUND', status: 'COMPLETED', loadId: { not: null },
+      endedAt: { gte: new Date(now.getTime() - RETURN_CALL_WINDOW_MS) },
+    },
+    orderBy: { endedAt: 'desc' },
+    include: { load: true },
+  });
+  if (!last?.load || !['NO_ANSWER', 'CALLBACK', 'INCOMPLETE'].includes(last.outcome ?? '')) return null;
+  const scenario = last.scenario as FreightScenario;
+  return (await gateReason(scenario, contact, last.load)) ? null : { scenario, load: last.load };
+}
+
+/** Gelen arama başladı: kaydı aç, arayanı ve varsa yarım kalan işini robota ver. */
+export async function openInbound(callId: string, rawPhone: string | undefined, now = new Date()): Promise<FreightCallContext> {
   const phone = rawPhone ? normalizePhoneE164(rawPhone) : null;
   const contact = phone ? await prisma.freightContact.findUnique({ where: { phoneE164: phone } }) : null;
+  const open = contact ? await unfinishedCall(contact, now) : null;
   await prisma.freightCall.upsert({
     where: { id: callId },
     create: {
-      id: callId, scenario: 'INBOUND', direction: 'INBOUND', status: 'RUNNING', startedAt: new Date(),
-      phoneE164: phone, contactId: contact?.id ?? null,
+      id: callId, scenario: open?.scenario ?? 'INBOUND', direction: 'INBOUND', status: 'RUNNING', startedAt: now,
+      phoneE164: phone, contactId: contact?.id ?? null, loadId: open?.load.id ?? null,
     },
     update: {},
   });
+  if (contact && open) {
+    await prisma.freightCall.updateMany({
+      where: { contactId: contact.id, loadId: open.load.id, scenario: open.scenario, status: { in: ['QUEUED', 'SCHEDULED'] } },
+      data: { status: 'CANCELLED', reason: 'Kendisi geri aradı' },
+    });
+    return {
+      ...buildContext(callId, open.scenario, contact, open.load, whatsappEnabled() && !contact.waOptIn),
+      returnCall: true,
+    };
+  }
   return {
     callId,
     scenario: 'INBOUND',
     ...(phone && { phoneE164: phone }),
-    contactName: contact?.name ?? null,
+    contactName: contact ? knownName(contact.name) : null,
   };
 }
 
 /** API/voice-service çökmesiyle RUNNING'de kalan aramalar. */
 export async function reapFreightCalls(maxAgeMs: number, now = new Date()): Promise<number> {
-  const r = await prisma.freightCall.updateMany({
+  const stuck = await prisma.freightCall.findMany({
     where: { status: 'RUNNING', startedAt: { lt: new Date(now.getTime() - maxAgeMs) } },
-    data: { status: 'FAILED', endedAt: now, reason: 'Sonuç alınamadı' },
+    select: { id: true, scenario: true, loadId: true },
   });
-  return r.count;
+  let reaped = 0;
+  for (const c of stuck) {
+    const r = await prisma.freightCall.updateMany({
+      where: { id: c.id, status: 'RUNNING' },
+      data: { status: 'FAILED', endedAt: now, reason: 'Sonuç alınamadı' },
+    });
+    if (!r.count) continue;
+    reaped++;
+    await alertNotReached(c.scenario as FreightScenario, c.loadId, 'Arama yapıldı ama sonucu alınamadı, kontrol et');
+  }
+  return reaped;
+}
+
+/**
+ * Redis silindi/kapandıysa veritabanında "sırada" görünen ama kuyrukta olmayan aramalar
+ * hiç yapılmazdı. Yenileri kuyruğa geri koyar, bayatları düşürüp uyarır.
+ */
+export async function recoverLostCalls(now = new Date()): Promise<number> {
+  const waiting = await prisma.freightCall.findMany({
+    // Son bir dakikada açılanlar henüz kuyruğa yazılıyor olabilir.
+    where: { status: { in: ['QUEUED', 'SCHEDULED'] }, createdAt: { lt: new Date(now.getTime() - 60_000) } },
+    select: { id: true, scenario: true, loadId: true, scheduledFor: true, createdAt: true },
+  });
+  if (!waiting.length) return 0;
+  const queued = await queuedFreightIds();
+  let recovered = 0;
+  for (const c of waiting) {
+    if (queued.has(c.id)) continue;
+    const due = (c.scheduledFor ?? c.createdAt).getTime();
+    if (now.getTime() - due > LOST_CALL_MAX_AGE_MS) {
+      const r = await prisma.freightCall.updateMany({
+        where: { id: c.id, status: { in: ['QUEUED', 'SCHEDULED'] } },
+        data: { status: 'SKIPPED', reason: 'Zamanında yapılamadı' },
+      });
+      if (r.count) await alertNotReached(c.scenario as FreightScenario, c.loadId);
+      continue;
+    }
+    await enqueueFreight(c.id, Math.max(0, due - now.getTime()));
+    recovered++;
+  }
+  return recovered;
 }
 
 /** KVKK: süresi dolan konuşma dökümlerini siler. */

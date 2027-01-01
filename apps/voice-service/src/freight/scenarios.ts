@@ -35,7 +35,9 @@ const RECORDING = 'Görüşmemiz kayıt altına alınabilir.';
  * İşin konusu ve fiyat, doğru kişiyle görüşüldüğü anlaşıldıktan sonra söylenir.
  */
 const outboundOpening = (ctx: FreightCallContext): string =>
-  `Merhaba, iyi günler. Ben ${companyName()} adına arayan yapay zekâ asistanı ${env.AGENT_NAME}. ${RECORDING} ` +
+  (ctx.returnCall
+    ? `Merhaba, ${companyName()}. Ben yapay zekâ asistanı ${env.AGENT_NAME}. ${RECORDING} Sizi bir nakliye işi için aramıştık. `
+    : `Merhaba, iyi günler. Ben ${companyName()} adına arayan yapay zekâ asistanı ${env.AGENT_NAME}. ${RECORDING} `) +
   (ctx.contactName ? `${ctx.contactName} ile mi görüşüyorum?` : 'Kısa bir konu için müsait misiniz?');
 
 const ALWAYS: readonly FreightSignal[] = [
@@ -86,27 +88,31 @@ export const SCENARIOS: Record<FreightScenario, ScenarioDef> = {
   çalıştığı bölgeleri al. İşi olduğunda arayacağımızı söyle; iş garantisi verme.
 - OTHER (ödeme, şikâyet, mevcut iş, başka konu): adını ve notunu (notes) al, yetkilinin döneceğini söyle.
   Mevcut bir yük veya ödeme hakkında bilgi UYDURMA; bilmediğini söyle.`,
-    required: (f) =>
-      f.callerRole === 'CUSTOMER'
-        ? ['callerRole', ...intakeRequired]
+    required: (f, ctx) => {
+      // Numara gizliyse geri dönemeyiz: numarasını da sor (en sonda).
+      const phone: readonly FreightFieldKey[] = ctx.phoneE164 ? [] : ['callbackPhone'];
+      return f.callerRole === 'CUSTOMER'
+        ? ['callerRole', ...intakeRequired, ...phone]
         : f.callerRole === 'CARRIER'
-          ? ['callerRole', 'contactName', 'vehicleType', 'regions']
+          ? ['callerRole', 'contactName', 'vehicleType', 'regions', ...phone]
           : f.callerRole === 'OTHER'
-            ? ['callerRole', 'contactName', 'notes']
-            : ['callerRole'],
+            ? ['callerRole', 'contactName', 'notes', ...phone]
+            : ['callerRole'];
+    },
     signals: ALWAYS,
     readback: (f) =>
-      f.callerRole === 'CUSTOMER'
+      (f.callbackPhone ? `Size ${f.callbackPhone} numarasından ulaşacağız. ` : '') +
+      (f.callerRole === 'CUSTOMER'
         ? intakeReadback(f)
         : f.callerRole === 'CARRIER'
           ? `Sizi ${f.contactName}, ${f.vehicleType}, çalıştığınız bölge ${f.regions} olarak not aldım. Doğru mudur?`
-          : `Notunuzu şöyle aldım: ${f.notes}. Yetkilimize bu şekilde ileteyim mi?`,
+          : `Notunuzu şöyle aldım: ${f.notes}. Yetkilimize bu şekilde ileteyim mi?`),
     closing: 'Teşekkür ederim, bilgileri aldım. Yetkili arkadaşımız en kısa sürede size dönecek. İyi günler.',
   },
 
   CUSTOMER_INTAKE: {
     opening: outboundOpening,
-    task: `Önce "Sitemizden bıraktığınız nakliye talebi için arıyorum" de. Müşteri web sitemizden talep bıraktı. YÜK bölümünde dolu olan bilgileri tekrar sorma, teyit et;
+    task: `Önce "Nakliye talebiniz için arıyorum" de. YÜK bölümünde dolu olan bilgileri tekrar sorma, teyit et;
 eksikleri tamamla. ${INTAKE_TASK}
 Talepten vazgeçtiyse NOT_INTERESTED.`,
     required: () => intakeRequired,
@@ -184,6 +190,7 @@ Teslim edilmediyse nerede olduğunu (locationText) ve tahmini varışını (etaT
 export const QUESTIONS: Partial<Record<FreightFieldKey, string>> = {
   callerRole: 'Yük mü taşıtmak istiyorsunuz, yoksa nakliyeci misiniz?',
   contactName: 'Adınızı alabilir miyim?',
+  callbackPhone: 'Numaranız görünmüyor. Size hangi numaradan ulaşalım?',
   cargoType: 'Yükün cinsi nedir?',
   vehicleType: 'Aracınızın tipi nedir?',
   tonnageTon: 'Yük kaç ton?',

@@ -23,6 +23,12 @@ export async function enqueueFreight(freightCallId: string, delayMs = 0): Promis
   });
 }
 
+/** Kuyrukta (bekleyen, gecikmeli veya süren) işi olan arama kimlikleri. */
+export async function queuedFreightIds(): Promise<Set<string>> {
+  const jobs = await queue.getJobs(['waiting', 'delayed', 'active', 'prioritized', 'paused']);
+  return new Set(jobs.filter(Boolean).map((j) => j.data.freightCallId));
+}
+
 export function createFreightWorker(process: (id: string) => Promise<void>): Worker<FreightJob> {
   return new Worker<FreightJob>(QUEUE, (job) => process(job.data.freightCallId), {
     connection,

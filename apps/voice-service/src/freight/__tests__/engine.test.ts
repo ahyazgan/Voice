@@ -95,7 +95,7 @@ describe('INBOUND — gelen arama', () => {
   });
 
   it('nakliyeci: rolüne göre farklı bilgiler zorunlu', async () => {
-    const { h } = handler(ctx({ scenario: 'INBOUND', load: null }), [{ fields: { callerRole: 'CARRIER' } }]);
+    const { h } = handler(ctx({ scenario: 'INBOUND', contactName: null, load: null }), [{ fields: { callerRole: 'CARRIER' } }]);
     await h.handle('tankerim var iş arıyorum');
     expect(h.missing()).toEqual(['contactName', 'vehicleType', 'regions']);
   });
@@ -203,6 +203,8 @@ describe('priceGuard', () => {
     ['25 ton motorin, 25 bin litre', []],
     ['2 Ocak saat 9 gibi, 340 km', []],
     ['bir dakika, iki araç var', []],
+    ['170.000 olur', [170000]],
+    ['25.000 litre, 12.500 kg', []],
   ])('%s', (t, expected) => expect(moneyMentions(t)).toEqual(expected));
 
   it('izin kümesi', () => {
@@ -213,4 +215,101 @@ describe('priceGuard', () => {
 
 it('bozuk tek alan diğerlerini düşürmez', () => {
   expect(pickValidFreightFields({ priceTRY: -5, pickup: 'Gebze', plate: null, x: 1 })).toEqual({ pickup: 'Gebze' });
+});
+
+describe('özet ve kesilen konuşma', () => {
+  const offer = { priceTRY: 170000, priceUnit: 'TOTAL' as const, vatIncluded: false, availableAt: 'yarın' };
+  const intakeLoad = { ...load, pickup: 'Gebze', dropoff: 'Bursa' };
+
+  it('özetten sonra yer değişirse yeni yer okunmadan kapanmaz', async () => {
+    const { h } = handler(ctx({ scenario: 'CUSTOMER_INTAKE', load: intakeLoad }), [
+      { say: 'Talebiniz için arıyorum.' }, {}, { signal: 'COMPLETE', fields: { pickup: 'Gerze' } }, { signal: 'COMPLETE' },
+    ]);
+    await h.handle('evet benim');
+    expect((await h.handle('buyurun')).reply).toContain("Gebze'den");
+    const again = await h.handle('hayır Gerze');
+    expect(again.shouldHangup).toBe(false);
+    expect(again.reply).toContain("Gerze'den");
+    expect((await h.handle('doğru')).shouldHangup).toBe(true);
+  });
+  it('form eksiksiz olsa da ilk cümlede yük okunmaz, önce arama nedeni söylenir', async () => {
+    const { h } = handler(ctx({ scenario: 'CUSTOMER_INTAKE', load: intakeLoad }), [{ say: 'Nakliye talebiniz için arıyorum.' }]);
+    expect((await h.handle('kimsiniz')).reply).toBe('Nakliye talebiniz için arıyorum.');
+  });
+  it('duyulmayan özet okunmuş sayılmaz', async () => {
+    const { h } = handler(ctx({}), [{ fields: offer }, { signal: 'COMPLETE' }, { signal: 'COMPLETE' }]);
+    await h.handle('170 bin artı KDV yarın');
+    expect(h.replyDropped()).toBe(true);
+    expect(h.transcript.filter((t) => t.speaker === 'agent')).toHaveLength(0);
+    const d = await h.handle('tamam mı');
+    expect(d.shouldHangup).toBe(false);
+    expect(d.reply).toContain('170.000 TL');
+    expect((await h.handle('doğru')).shouldHangup).toBe(true);
+  });
+  it('duyulmayan veda geri alınır, "beni aramayın" alınmaz', async () => {
+    const a = handler(ctx({}), [{ signal: 'NOT_INTERESTED' }, { say: 'Fiyatınız ne olur?' }]).h;
+    await a.handle('gitmem');
+    a.replyDropped();
+    expect((await a.handle('gitmem, aslında dur giderim')).shouldHangup).toBe(false);
+    const b = handler(ctx({}), [{ signal: 'OPT_OUT' }]).h;
+    await b.handle('beni aramayın');
+    expect(b.replyDropped()).toBe(false);
+    expect(b.outcome).toBe('OPT_OUT');
+  });
+});
+
+describe('fiyat netleştirme', () => {
+  it('"yüz yetmiş" diyene "170 bin mi" sorulabilir; kendi uydurduğu yine engellenir', async () => {
+    const { h } = handler(ctx({}), [{ say: '170.000 TL mi demek istediniz?' }, { say: '150.000 olur mu?' }]);
+    expect((await h.handle('yüz yetmiş veririm')).reply).toContain('170.000 TL');
+    expect((await h.handle('efendim')).reply).not.toContain('150');
+  });
+  it('müşteriye söylenen birimsiz sayı "bin" sayılıp serbest bırakılmaz', async () => {
+    const { h } = handler(ctx({ scenario: 'CUSTOMER_INTAKE' }), [{ say: 'Evet, 100.000 TL olur.' }]);
+    expect((await h.handle('yüz olur mu')).reply).not.toContain('100.000');
+  });
+  it.each([['PER_TON', 170000], ['TOTAL', 1250]] as const)('birim karışmış gibiyse bir kez sorulur (%s %d)', async (priceUnit, priceTRY) => {
+    const f = { priceTRY, priceUnit, vatIncluded: false, availableAt: 'yarın' };
+    const { h } = handler(ctx({}), [{ fields: f }, { fields: { priceUnit } }]);
+    expect((await h.handle('x')).reply).toContain('toplamı mı, yoksa ton başı mı');
+    expect((await h.handle('evet öyle')).reply).toContain('Teyit edeyim');
+  });
+  it('onaylı fiyatı tekrar eden müşteri karşı teklif vermiş sayılmaz', async () => {
+    const { h } = handler(ctx({ scenario: 'CUSTOMER_QUOTE', approvedPriceTRY: 195000 }), [{ fields: { counterOfferTRY: 195000, accepted: true } }]);
+    expect((await h.handle('195 mi, tamam')).reply).toContain('onaylıyor musunuz');
+  });
+});
+
+it('geri dönen kişiye "biz aramıştık" denir', () => {
+  const { h } = handler(ctx({ returnCall: true }), []);
+  expect(h.opening).toContain('aramıştık');
+  expect(h.opening.endsWith('Mehmet Kaya ile mi görüşüyorum?')).toBe(true);
+});
+
+describe('gelen arama: numara ve isim', () => {
+  const inbound = (over: Partial<FreightCallContext> = {}): FreightCallContext => ({ callId: 'c1', scenario: 'INBOUND', ...over });
+  const note = { callerRole: 'OTHER' as const, contactName: 'Ali', notes: 'fatura' };
+
+  it('gizli numaradan arayana numarası sorulur ve geri okunur', async () => {
+    const { h } = handler(inbound(), [{ signal: 'COMPLETE', fields: note }, { fields: { callbackPhone: '532 111 22 33' } }]);
+    expect((await h.handle('fatura soracaktım')).reply).toBe('Numaranız görünmüyor. Size hangi numaradan ulaşalım?');
+    expect((await h.handle('532 111 22 33')).reply).toContain('05321112233');
+  });
+  it('eksik söylenen numara kabul edilmez', async () => {
+    const { h } = handler(inbound(), [{ fields: { ...note, callbackPhone: '532 111' } }]);
+    expect((await h.handle('x')).reply).toContain('eksik almış olabilirim');
+  });
+  it('numarasını vermeyen arayan hatta tutulmaz', async () => {
+    const { h } = handler(inbound(), [{ signal: 'COMPLETE', fields: note }, { signal: 'COMPLETE' }, { signal: 'COMPLETE' }, { signal: 'COMPLETE' }]);
+    await h.handle('fatura');
+    await h.handle('vermek istemiyorum');
+    expect((await h.handle('hayır')).reply).toContain('Notunuzu şöyle aldım');
+    expect((await h.handle('evet')).shouldHangup).toBe(true);
+    expect(h.outcome).toBe('COMPLETED');
+  });
+  it('numarası görünen kayıtlı kişiye adı ve numarası sorulmaz', () => {
+    const { h } = handler(inbound({ phoneE164: '+905321112233', contactName: 'Mehmet Kaya' }), []);
+    expect(h.fields).toEqual({ contactName: 'Mehmet Kaya' });
+    expect(SCENARIOS.INBOUND.required({ callerRole: 'OTHER' }, inbound({ phoneE164: '+905321112233' }))).not.toContain('callbackPhone');
+  });
 });

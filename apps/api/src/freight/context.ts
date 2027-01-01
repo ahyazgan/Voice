@@ -3,6 +3,10 @@
 import type { CarrierOffer, FreightContact, Load, LoadStatus, OfferStatus } from '@prisma/client';
 import type { FreightCallContext, FreightScenario } from '@voice/shared';
 
+/** Adını söylemeden arayan kişinin kaydı. Robot bunu isim sanıp SÖYLEMEMELİ. */
+export const UNKNOWN_NAME = 'İsim alınamadı';
+export const knownName = (name: string): string | null => (name === UNKNOWN_NAME ? null : name);
+
 export const loadRef = (seq: number): string => `YK-${1000 + seq}`;
 
 /**
@@ -20,7 +24,7 @@ export function buildContext(
     callId,
     scenario,
     phoneE164: contact.phoneE164,
-    contactName: contact.name,
+    contactName: knownName(contact.name),
     ...(askWhatsapp && (scenario === 'CUSTOMER_QUOTE' || scenario === 'CARRIER_CONFIRM') && { askWhatsapp: true }),
     companyName: contact.companyName,
     load: load && {
@@ -44,7 +48,7 @@ export function buildContext(
 }
 
 /** Kuyrukta beklerken iş kapandıysa eski aramayı YAPMA. */
-const VALID_STATUS: Partial<Record<FreightScenario, readonly LoadStatus[]>> = {
+export const VALID_STATUS: Partial<Record<FreightScenario, readonly LoadStatus[]>> = {
   CUSTOMER_INTAKE: ['NEW'],
   CARRIER_OFFER: ['NEW', 'SOURCING'],
   CUSTOMER_QUOTE: ['QUOTED'],

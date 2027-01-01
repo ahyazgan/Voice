@@ -165,6 +165,11 @@ export interface PlatformCallOptions {
   callee?: PlatformCallee;
   onTurn: (input: PlatformTurnInput) => Promise<PlatformTurnDecision>;
   onEnd?: (info: { reason: string; transcript: TranscriptTurn[]; outcome?: CallOutcome }) => void;
+  /**
+   * Son cevap SÖYLENMEDİ: karşı taraf konuşmaya devam etti, platform cevabı attı.
+   * true dönerse tur geri alınmıştır, yeni söz baştan değerlendirilir.
+   */
+  onReplyDropped?: () => boolean;
   /** Açılış cümlesi (KVKK rıza anonsu vb.). Platform müşteri konuşmadan önce seslendirir. */
   openingUtterance: string;
 }

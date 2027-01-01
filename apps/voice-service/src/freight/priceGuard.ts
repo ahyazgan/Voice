@@ -23,8 +23,15 @@ function parseDigits(token: string): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-/** Metindeki para tutarlarını (tam TL) bulur: "170.000 TL", "170 bin", "yüz yetmiş bin lira". */
-export function moneyMentions(text: string): number[] {
+/** Metindeki para tutarlarını (tam TL) bulur: "170.000 TL", "170.000", "170 bin", "yüz yetmiş bin lira". */
+export const moneyMentions = (text: string): number[] =>
+  numberGroups(text).filter((g) => g.money).map((g) => g.value);
+
+/** Birimsiz söylenen küçük sayıların "bin" karşılığı: "yüz yetmiş veririm" → 170000. */
+export const bareThousands = (text: string): number[] =>
+  numberGroups(text).filter((g) => g.bare && g.value >= 2 && g.value < 1000).map((g) => g.value * 1000);
+
+function numberGroups(text: string): { value: number; money: boolean; bare: boolean }[] {
   const tokens = text
     .toLocaleLowerCase('tr-TR')
     .replace(/₺/g, ' ₺ ')
@@ -34,7 +41,7 @@ export function moneyMentions(text: string): number[] {
     .map((t) => t.replace(/[.,]+$/, ''))
     .filter(Boolean);
 
-  const found: number[] = [];
+  const found: { value: number; money: boolean; bare: boolean }[] = [];
   for (let i = 0; i < tokens.length; ) {
     let total = 0;
     let group = 0;
@@ -61,9 +68,11 @@ export function moneyMentions(text: string): number[] {
     const next = tokens[j] ?? '';
     // "₺170.000" yazımı: sembol önde olabilir.
     const prevCurrency = i > 0 && tokens[i - 1] === '₺';
-    if (value > 0 && (CURRENCY.test(next) || prevCurrency || (sawBigScale && !NOT_MONEY.test(next)))) {
-      found.push(value);
-    }
+    const unitless = !NOT_MONEY.test(next);
+    // "170.000 olur mu" para birimi söylenmese de tutardır.
+    const dotted = j === i + 1 && /^\d{1,3}(\.\d{3})+$/.test(tokens[i]!);
+    const money = CURRENCY.test(next) || prevCurrency || ((sawBigScale || dotted) && unitless);
+    if (value > 0) found.push({ value, money, bare: !money && unitless });
     i = j;
   }
   return found;

@@ -10,7 +10,7 @@ import type { FreightContact, Load } from '@prisma/client';
 import { spokenPlace } from '@voice/shared';
 import { env } from '../config.js';
 import { prisma } from '../db/index.js';
-import { loadRef } from './context.js';
+import { knownName, loadRef } from './context.js';
 
 export type MessageKind = 'QUOTE_ACCEPTED' | 'CARRIER_JOB' | 'VEHICLE_INFO';
 
@@ -29,12 +29,13 @@ const priceLine = (l: Load): string =>
 export function templateParams(kind: MessageKind, l: Load, contact: Pick<FreightContact, 'name'>): string[] | null {
   const route = l.pickup && l.dropoff ? `${spokenPlace(l.pickup)} - ${spokenPlace(l.dropoff)}` : null;
   const cargo = l.cargoType ? [l.tonnageTon && `${l.tonnageTon.toLocaleString('tr-TR')} ton`, l.cargoType].filter(Boolean).join(' ') : null;
+  const name = knownName(contact.name);
   const p: (string | null)[] =
     kind === 'QUOTE_ACCEPTED'
-      ? [contact.name, loadRef(l.seq), route, cargo, l.loadDate, l.customerPriceTRY ? priceLine(l) : null]
+      ? [name, loadRef(l.seq), route, cargo, l.loadDate, l.customerPriceTRY ? priceLine(l) : null]
       : kind === 'CARRIER_JOB'
-        ? [contact.name, loadRef(l.seq), route, cargo, l.loadDate, l.plate] // müşteri adı/fiyatı YOK
-        : [contact.name, loadRef(l.seq), route, l.plate, l.driverName, l.driverPhone];
+        ? [name, loadRef(l.seq), route, cargo, l.loadDate, l.plate] // müşteri adı/fiyatı YOK
+        : [name, loadRef(l.seq), route, l.plate, l.driverName, l.driverPhone];
   // Meta değişkende satır sonu/sekme/uzun boşluk kabul etmez.
   return p.every((x): x is string => !!x) ? p.map((x) => x.replace(/\s+/g, ' ').trim()) : null;
 }

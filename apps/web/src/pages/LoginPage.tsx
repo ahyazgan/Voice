@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { apiFetch, auth } from '../lib/api.js';
+import { ApiError, apiFetch, auth } from '../lib/api.js';
 
 export function LoginPage() {
   const [password, setPassword] = useState('');
@@ -18,9 +18,14 @@ export function LoginPage() {
         body: JSON.stringify({ password }),
       });
       auth.set(token);
-      navigate('/calls');
-    } catch {
-      setError('Parola hatalı.');
+      navigate('/');
+    } catch (err) {
+      const status = err instanceof ApiError ? err.status : 0;
+      setError(
+        status === 401 ? 'Parola hatalı.'
+          : status === 429 ? 'Çok fazla deneme yapıldı. Birkaç dakika sonra tekrar deneyin.'
+            : 'Sunucuya ulaşılamadı. Biraz sonra tekrar deneyin.',
+      );
     } finally {
       setBusy(false);
     }

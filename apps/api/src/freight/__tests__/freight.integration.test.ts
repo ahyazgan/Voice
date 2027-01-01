@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 
 vi.mock('../../db/index.js', async () => (await import('../../__tests__/mocks.js')).mockDbModule());
 vi.mock('../../queue/index.js', async () => (await import('../../__tests__/mocks.js')).mockQueueModule());
-vi.mock('../queue.js', () => ({ enqueueFreight: vi.fn(async () => undefined) }));
+vi.mock('../queue.js', () => ({ enqueueFreight: vi.fn(async () => undefined), queuedFreightIds: vi.fn(async () => new Set()) }));
 
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../../app.js';
@@ -10,8 +10,8 @@ import { issueToken } from '../../auth/token.js';
 import { prisma } from '../../db/index.js';
 import type { PrismaMock } from '../../__tests__/mocks.js';
 import { blockReason, buildContext, offerTotalTRY } from '../context.js';
-import { enqueueFreight } from '../queue.js';
-import { processFreightCall } from '../service.js';
+import { enqueueFreight, queuedFreightIds } from '../queue.js';
+import { finalizeFreightCall, openInbound, processFreightCall, reapFreightCalls, recoverLostCalls } from '../service.js';
 
 const db = prisma as unknown as PrismaMock;
 const INTERNAL = { 'x-internal-secret': process.env.INTERNAL_API_SECRET! };
@@ -112,6 +112,12 @@ describe('sonuç işleme', () => {
     db.load.create.mockResolvedValueOnce({ id: 'l9' });
     await finalize(fin({ scenario: 'INBOUND', fields: { callerRole: 'CUSTOMER', pickup: 'Gebze' } }));
     expect(db.load.create.mock.calls[0]![0].data).toMatchObject({ pickup: 'Gebze', source: 'PHONE', attention: expect.stringContaining('gizli') });
+  });
+  it('not bırakan arayan panelde "dönüş bekliyor" görünür, kayıtlı kişisi silinmez', async () => {
+    db.freightCall.update.mockClear();
+    db.freightCall.findUniqueOrThrow.mockResolvedValueOnce({ ...row, loadId: null });
+    await finalize(fin({ scenario: 'INBOUND', fields: { callerRole: 'OTHER', notes: 'fatura', callbackPhone: '05321112233' } }));
+    expect(db.freightCall.update.mock.calls[0]![0].data).toEqual({ phoneE164: '+905321112233', reason: 'Yetkili dönüşü bekliyor' });
   });
 });
 
@@ -239,5 +245,89 @@ describe('nakliyeciye aynı işi tekrar sorma', () => {
     });
     await finalize(fin({ outcome: 'NO_ANSWER' }));
     expect(db.carrierOffer.updateMany.mock.calls[0]![0].where.status).toEqual({ notIn: ['OFFERED', 'DECLINED'] });
+  });
+});
+
+describe('iş sessizce beklemesin', () => {
+  const row = { id: 'fc1', scenario: 'CUSTOMER_QUOTE', direction: 'OUTBOUND', contactId: 'm1', loadId: 'l1', attempt: 1 };
+  const quoted = { priceTRY: 195000, priceUnit: 'TOTAL' as const, vatIncluded: false };
+  const body = (over: object) =>
+    ({ scenario: 'CUSTOMER_QUOTE', outcome: 'NO_ANSWER', durationSec: 0, costTRY: 0, fields: {}, transcript: [], quoted, ...over }) as never;
+  const now = new Date('2026-12-30T09:00:00Z'); // Çarşamba 12:00 TR
+  const arrange = (over: object = {}) => {
+    for (const m of [db.load.findUnique, db.freightCall.findUniqueOrThrow, db.freightContact.findUniqueOrThrow, db.freightCall.create, db.carrierOffer.findUnique]) m.mockReset();
+    db.freightCall.findUniqueOrThrow.mockResolvedValue({ ...row, ...over });
+    db.load.findUnique.mockResolvedValue({ ...(load as object), status: 'QUOTED' });
+    db.freightContact.findUniqueOrThrow.mockResolvedValue({ ...contact, id: 'm1' });
+    db.freightCall.create.mockResolvedValue({ id: 'fc2' });
+  };
+
+  it('açılmayan arama önce tekrar edilir, hak bitince panelde uyarı çıkar', async () => {
+    arrange();
+    await finalizeFreightCall('fc1', body({}), now);
+    expect(db.freightCall.create.mock.calls[0]![0].data).toMatchObject({ attempt: 2, scheduledFor: new Date('2026-12-30T10:00:00Z') });
+    expect(db.load.updateMany).not.toHaveBeenCalled();
+    arrange({ attempt: 2 });
+    await finalizeFreightCall('fc1', body({}), now);
+    expect(db.freightCall.create).not.toHaveBeenCalled();
+    expect(db.load.updateMany.mock.calls[0]![0].data.attention).toContain('ulaşılamadı');
+  });
+  it('"yarın 11\'de arayın" → robot o saatte arar, uyarı çıkmaz', async () => {
+    arrange();
+    await finalizeFreightCall('fc1', body({ outcome: 'CALLBACK', fields: { callbackAt: "yarın 11'de" } }), now);
+    expect(db.freightCall.create.mock.calls[0]![0].data).toMatchObject({ status: 'SCHEDULED', scheduledFor: new Date('2026-12-31T08:00:00Z') });
+    expect(JSON.stringify(db.load.update.mock.calls)).not.toContain('attention');
+  });
+  it('ne zaman aranacağı belirsizse veya çok ertelediyse iş yetkiliye kalır', async () => {
+    for (const [attempt, callbackAt] of [[1, 'müsait olunca'], [4, 'yarın']] as const) {
+      db.load.update.mockClear();
+      arrange({ attempt });
+      await finalizeFreightCall('fc1', body({ outcome: 'CALLBACK', fields: { callbackAt } }), now);
+      expect(db.freightCall.create).not.toHaveBeenCalled();
+      expect(db.load.update.mock.calls[0]![0].data.attention).toBe(`Geri aranmak istiyor: ${callbackAt}`);
+    }
+  });
+  it('sonucu gelmeyen arama düşürülür ve uyarı çıkar', async () => {
+    db.freightCall.findMany.mockResolvedValueOnce([{ id: 'fc1', scenario: 'CARRIER_CONFIRM', loadId: 'l1' }]);
+    expect(await reapFreightCalls(600_000, now)).toBe(1);
+    expect(db.load.updateMany.mock.calls[0]![0]).toMatchObject({ where: { id: 'l1', status: { in: ['ACCEPTED'] } } });
+  });
+  it('kuyruktan düşen arama geri konur; kuyruktakine dokunulmaz; bayatı aranmaz', async () => {
+    const at = (h: number) => new Date(now.getTime() + h * 3_600_000);
+    const c = (id: string, h: number) => ({ id, scenario: 'CUSTOMER_QUOTE', loadId: 'l1', scheduledFor: at(h), createdAt: at(-50) });
+    db.freightCall.findMany.mockResolvedValueOnce([c('kayip', 2), c('kuyrukta', 2), c('bayat', -30)]);
+    vi.mocked(queuedFreightIds).mockResolvedValueOnce(new Set(['kuyrukta']));
+    expect(await recoverLostCalls(now)).toBe(1);
+    expect(vi.mocked(enqueueFreight).mock.calls).toEqual([['kayip', 2 * 3_600_000]]);
+    expect(db.freightCall.updateMany.mock.calls[0]![0]).toMatchObject({ where: { id: 'bayat' }, data: { status: 'SKIPPED' } });
+  });
+});
+
+describe('cevapsız aramamıza geri dönen kişi', () => {
+  const arrange = (last: object | null) => {
+    db.load.findUnique.mockReset();
+    db.carrierOffer.findUnique.mockReset();
+    db.carrierOffer.findUnique.mockResolvedValue({ id: 'o1', contactId: 'c1', status: 'NO_ANSWER' });
+    db.freightContact.findUnique.mockResolvedValueOnce(contact);
+    db.freightCall.findFirst.mockResolvedValueOnce(last);
+  };
+  const missed = { scenario: 'CARRIER_OFFER', outcome: 'NO_ANSWER', load };
+
+  it('aynı işten devam edilir, bekleyen tekrar araması iptal olur', async () => {
+    arrange(missed);
+    const ctx = await openInbound('in_1', '+905320000001');
+    expect(ctx).toMatchObject({ scenario: 'CARRIER_OFFER', returnCall: true, load: { pickup: 'Körfez' } });
+    expect(JSON.stringify(ctx)).not.toContain('195000');
+    expect(db.freightCall.upsert.mock.calls[0]![0].create).toMatchObject({ scenario: 'CARRIER_OFFER', direction: 'INBOUND', loadId: 'l1' });
+    expect(db.freightCall.updateMany.mock.calls[0]![0].data.status).toBe('CANCELLED');
+  });
+  it('iş kapandıysa veya son görüşme tamamlandıysa normal karşılanır', async () => {
+    for (const last of [null, { ...missed, outcome: 'COMPLETED' }, { ...missed, load: { ...(load as object), status: 'CANCELLED' } }]) {
+      arrange(last);
+      expect(await openInbound('in_1', '+905320000001')).toMatchObject({ scenario: 'INBOUND', contactName: 'Mehmet Kaya' });
+    }
+  });
+  it('adı bilinmeyen kişiye "İsim alınamadı" diye hitap edilmez', () => {
+    expect(buildContext('x', 'CARRIER_OFFER', { ...contact, name: 'İsim alınamadı' }, load).contactName).toBeNull();
   });
 });

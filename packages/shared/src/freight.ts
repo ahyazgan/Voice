@@ -130,6 +130,8 @@ export const FreightCallContextSchema = z.object({
   approvedVatIncluded: z.boolean().nullish(),
   /** true: robot yazılı teyit için WhatsApp izni sorar. Kapalıysa hiç söz etmez. */
   askWhatsapp: z.boolean().nullish(),
+  /** true: cevapsız aramamıza kendisi geri döndü; açılış cümlesi buna göre kurulur. */
+  returnCall: z.boolean().nullish(),
 });
 export type FreightCallContext = z.infer<typeof FreightCallContextSchema>;
 
