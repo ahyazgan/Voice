@@ -35,3 +35,39 @@ jobs:
 
       - name: Test
         run: pnpm test
+
+  # Gerçek PostgreSQL ve Redis ile uçtan uca nakliye akışı (telefon ve yapay zekâ sahte).
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: e2e
+          POSTGRES_PASSWORD: e2e
+          POSTGRES_DB: voice_e2e
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U e2e" --health-interval 2s --health-timeout 5s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - name: Install
+        run: pnpm install --frozen-lockfile
+      - name: Generate Prisma client
+        run: pnpm db:generate
+      - name: E2E
+        run: pnpm e2e
+        env:
+          E2E_DATABASE_URL: postgresql://e2e:e2e@localhost:5432/voice_e2e
+          E2E_REDIS_URL: redis://localhost:6379/0

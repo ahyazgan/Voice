@@ -30,7 +30,7 @@ const RETURN_CALL_WINDOW_MS = 24 * 3_600_000;
 
 export interface PlannedCall {
   id: string;
-  status: 'QUEUED' | 'SCHEDULED' | 'SKIPPED';
+  status: 'QUEUED' | 'SCHEDULED' | 'RUNNING' | 'SKIPPED';
   scheduledFor: Date | null;
   reason: string | null;
 }
@@ -63,9 +63,17 @@ async function assignedContactId(db: Tx, load: Pick<Load, 'assignedOfferId'> | n
   return (await db.carrierOffer.findUnique({ where: { id: load.assignedOfferId } }))?.contactId ?? null;
 }
 
-/** Aramayı kaydeder ve kuyruğa atar; mesai dışındaysa bir sonraki mesaiye zamanlar. */
+/**
+ * Aramayı kaydeder ve kuyruğa atar; mesai dışındaysa bir sonraki mesaiye zamanlar.
+ * Aynı iş için aynı kişi zaten aranıyorsa veya sıradaysa yeni arama AÇMAZ: düğmeye iki kez
+ * basılması kişiyi iki kez aratmamalı. İleri saate planlı arama varsa öne çekilir.
+ */
 export async function planCall(
-  args: { scenario: FreightScenario; contactId: string; loadId: string | null; attempt?: number; notBefore?: Date },
+  args: {
+    scenario: FreightScenario; contactId: string; loadId: string | null; attempt?: number; notBefore?: Date;
+    /** Süren arama ancak bu andan sonra başladıysa yeterlidir (öncesi eski fiyatı söylüyor). */
+    freshSince?: Date;
+  },
   now = new Date(),
 ): Promise<PlannedCall> {
   const [contact, load] = await Promise.all([
@@ -78,18 +86,33 @@ export async function planCall(
   const delay = Math.max(0, at.getTime() - now.getTime());
   const status = reason ? 'SKIPPED' : delay > 0 ? 'SCHEDULED' : 'QUEUED';
 
-  const call = await prisma.freightCall.create({
-    data: {
-      scenario: args.scenario,
-      contactId: contact.id,
-      loadId: args.loadId,
-      phoneE164: contact.phoneE164,
-      attempt: args.attempt ?? 1,
-      status,
-      reason,
-      scheduledFor: reason ? null : at,
-    },
+  const same = { scenario: args.scenario, contactId: contact.id, loadId: args.loadId };
+  const { call, existing } = await prisma.$transaction(async (tx) => {
+    if (!reason) {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`plan:${args.scenario}:${contact.id}:${args.loadId}`}))`;
+      const found = await tx.freightCall.findFirst({
+        where: {
+          ...same,
+          OR: [
+            { status: 'RUNNING', ...(args.freshSince && { startedAt: { gte: args.freshSince } }) },
+            { status: { in: ['QUEUED', 'SCHEDULED'] }, scheduledFor: { lte: new Date(at.getTime() + 60_000) } },
+          ],
+        },
+      });
+      if (found) return { call: found, existing: true };
+      await tx.freightCall.updateMany({
+        where: { ...same, status: { in: ['QUEUED', 'SCHEDULED'] } },
+        data: { status: 'CANCELLED', reason: 'Daha erkene alındı' },
+      });
+    }
+    const created = await tx.freightCall.create({
+      data: { ...same, phoneE164: contact.phoneE164, attempt: args.attempt ?? 1, status, reason, scheduledFor: reason ? null : at },
+    });
+    return { call: created, existing: false };
   });
+  if (existing) {
+    return { id: call.id, status: call.status as PlannedCall['status'], scheduledFor: call.scheduledFor, reason: 'Bu arama zaten sırada' };
+  }
   if (!reason) await enqueueFreight(call.id, delay);
   else if (contact.doNotCall) await alertNotReached(args.scenario, args.loadId, 'Kişi aranmak istemiyor, robot arayamaz');
   return { id: call.id, status, scheduledFor: reason ? null : at, reason };
@@ -470,7 +493,7 @@ async function applyOutcome(
 }
 
 /** İşi kilitleyip okur: panelden aynı anda gelen değişiklik sonucu bekler, araya giremez. */
-async function lockLoad(tx: Tx, id: string): Promise<Load | null> {
+export async function lockLoad(tx: Tx, id: string): Promise<Load | null> {
   await tx.$executeRaw`SELECT 1 FROM "Load" WHERE id = ${id} FOR UPDATE`;
   return tx.load.findUnique({ where: { id } });
 }
