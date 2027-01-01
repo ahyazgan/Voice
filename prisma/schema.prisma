@@ -258,7 +258,7 @@ model CarrierOffer {
   load    Load           @relation(fields: [loadId], references: [id], onDelete: Cascade)
   contact FreightContact @relation(fields: [contactId], references: [id], onDelete: Cascade)
 
-  // Aynı iş aynı nakliyeciye iki kez sorulmaz.
+  // Nakliyeci başına tek teklif kaydı. Cevap alınamadıysa aynı kayıtla yeniden sorulur.
   @@unique([loadId, contactId])
 }
 

@@ -3,7 +3,7 @@
 // =============================================================================
 
 import WebSocket from 'ws';
-import { Prisma } from '@prisma/client';
+import { Prisma, type FreightContact, type Load } from '@prisma/client';
 import {
   normalizePhoneE164,
   type FreightCallContext,
@@ -28,6 +28,34 @@ export interface PlannedCall {
   reason: string | null;
 }
 
+export const ACTIVE_CALL = ['QUEUED', 'SCHEDULED', 'RUNNING'] as const;
+
+/** Bu arama ŞU AN yapılmalı mı? Panelde karar değiştiyse eski arama düşer. */
+async function gateReason(
+  scenario: FreightScenario,
+  contact: Pick<FreightContact, 'id' | 'doNotCall' | 'iysRejected'>,
+  load: Load | null,
+): Promise<string | null> {
+  const reason = blockReason(scenario, contact, load);
+  if (reason || !load) return reason;
+  if (scenario === 'CARRIER_CONFIRM' || scenario === 'LOAD_TRACKING') {
+    return (await assignedContactId(prisma, load)) === contact.id ? null : 'İş başka nakliyeciye verildi';
+  }
+  if (scenario === 'CARRIER_OFFER') {
+    const offer = await prisma.carrierOffer.findUnique({
+      where: { loadId_contactId: { loadId: load.id, contactId: contact.id } },
+    });
+    if (offer?.status === 'OFFERED' || offer?.status === 'DECLINED') return 'Cevabı zaten alındı';
+  }
+  return null;
+}
+
+/** İşin şu an verildiği nakliyeci. */
+async function assignedContactId(db: Tx, load: Pick<Load, 'assignedOfferId'> | null): Promise<string | null> {
+  if (!load?.assignedOfferId) return null;
+  return (await db.carrierOffer.findUnique({ where: { id: load.assignedOfferId } }))?.contactId ?? null;
+}
+
 /** Aramayı kaydeder ve kuyruğa atar; mesai dışındaysa bir sonraki mesaiye zamanlar. */
 export async function planCall(
   args: { scenario: FreightScenario; contactId: string; loadId: string | null; attempt?: number; notBefore?: Date },
@@ -37,7 +65,7 @@ export async function planCall(
     prisma.freightContact.findUniqueOrThrow({ where: { id: args.contactId } }),
     args.loadId ? prisma.load.findUnique({ where: { id: args.loadId } }) : null,
   ]);
-  const reason = blockReason(args.scenario, contact, load);
+  const reason = await gateReason(args.scenario, contact, load);
   const earliest = args.notBefore && args.notBefore > now ? args.notBefore : now;
   const at = nextWindowStart(earliest, TZ, windowCfg);
   const delay = Math.max(0, at.getTime() - now.getTime());
@@ -72,7 +100,7 @@ export async function processFreightCall(id: string, now = new Date()): Promise<
   const scenario = call.scenario as FreightScenario;
   const { contact } = call;
 
-  const reason = blockReason(scenario, contact, call.load);
+  const reason = await gateReason(scenario, contact, call.load);
   if (reason) {
     await prisma.freightCall.update({ where: { id }, data: { status: 'SKIPPED', reason } });
     return;
@@ -176,18 +204,25 @@ export async function finalizeFreightCall(
       await tx.freightCall.create({ data: { id, scenario: 'INBOUND', direction: 'INBOUND', phoneE164: phone, ...done } });
     }
     const call = await tx.freightCall.findUniqueOrThrow({ where: { id } });
-    await applyOutcome(tx, call, body, phone);
-    return call;
+    const current = await applyOutcome(tx, call, body, phone);
+    return { ...call, current };
   });
 
   if (!result) return { applied: false };
-  await sendConfirmations(result.loadId, result.contactId, body);
+  if (result.current) await sendConfirmations(result.loadId, result.contactId, body);
   if (
     body.outcome === 'NO_ANSWER' &&
     result.direction === 'OUTBOUND' &&
     result.contactId &&
     result.attempt < env.FREIGHT_MAX_ATTEMPTS
   ) {
+    // Bu arama sürerken panelden yenisi istendiyse (ör. fiyat değişti) ikinci kez arama.
+    const pending = await prisma.freightCall.count({
+      where: {
+        scenario: result.scenario, contactId: result.contactId, loadId: result.loadId, status: { in: [...ACTIVE_CALL] },
+      },
+    });
+    if (pending > 0) return { applied: true };
     const retry = await planCall({
       scenario: result.scenario as FreightScenario,
       contactId: result.contactId,
@@ -238,18 +273,39 @@ const ATTENTION: Partial<Record<FreightFinalize['outcome'], string>> = {
   WRONG_PERSON: 'Numara yanlış kişiye ait',
 };
 
+/** Robotun söylediği fiyat hâlâ panelde onaylı olan fiyat mı? Bilinmiyorsa HAYIR. */
+function isCurrentPrice(quoted: FreightFinalize['quoted'], load: Load | null): boolean {
+  return (
+    !!quoted && !!load &&
+    quoted.priceTRY === load.customerPriceTRY &&
+    (quoted.priceUnit === 'PER_TON') === (load.customerPriceUnit === 'PER_TON') &&
+    quoted.vatIncluded === load.customerVatIncluded
+  );
+}
+
+/** İş kendisinde olmadığı halde telefonda kabul eden nakliyeciler: aranıp haber verilmeli. */
+async function wronglyAccepted(tx: Tx, loadId: string, assigned: string | null): Promise<string | null> {
+  const calls = await tx.freightCall.findMany({
+    where: { loadId, scenario: 'CARRIER_CONFIRM', outcome: 'COMPLETED', contactId: { not: assigned ?? '' } },
+    include: { contact: { select: { name: true } } },
+  });
+  const names = [...new Set(calls.map((c) => c.contact?.name ?? 'Bir nakliyeci'))];
+  return names.length ? `${names.join(', ')} de işi kabul etti, iş onda değil. Arayıp haber ver` : null;
+}
+
+/** false: arama sürerken panelde karar değişmiş, sonuç güncel işe ait değil. */
 async function applyOutcome(
   tx: Tx,
   call: { id: string; loadId: string | null; contactId: string | null },
   body: FreightFinalize,
   phone: string | null,
-): Promise<void> {
+): Promise<boolean> {
   const f = body.fields;
   const { outcome } = body;
 
   if (body.scenario === 'INBOUND') {
     await applyInbound(tx, call, body, phone);
-    return;
+    return true;
   }
   if (outcome === 'OPT_OUT' && call.contactId) {
     await tx.freightContact.update({ where: { id: call.contactId }, data: { doNotCall: true } });
@@ -257,7 +313,7 @@ async function applyOutcome(
   if (f.whatsappOk !== undefined && call.contactId) {
     await tx.freightContact.update({ where: { id: call.contactId }, data: { waOptIn: f.whatsappOk } });
   }
-  if (!call.loadId) return;
+  if (!call.loadId) return true;
   const load = { id: call.loadId };
   const note = (text: string | undefined): { attention: string } | Record<string, never> =>
     text ? { attention: text + (f.callbackAt ? `: ${f.callbackAt}` : '') } : {};
@@ -283,8 +339,10 @@ async function applyOutcome(
             : outcome === 'NO_ANSWER'
               ? ('NO_ANSWER' as const)
               : ('ASKED' as const);
+      const answered = status === 'OFFERED' || status === 'DECLINED';
       await tx.carrierOffer.updateMany({
-        where: { loadId: call.loadId, contactId: call.contactId },
+        // Sonuçsuz bir arama daha önce alınmış cevabı ezmesin.
+        where: { loadId: call.loadId, contactId: call.contactId, ...(!answered && { status: { notIn: ['OFFERED', 'DECLINED'] } }) },
         data: {
           status,
           ...(status === 'OFFERED' && {
@@ -301,7 +359,25 @@ async function applyOutcome(
       break;
     }
 
-    case 'CUSTOMER_QUOTE':
+    case 'CUSTOMER_QUOTE': {
+      const now = await lockLoad(tx, call.loadId);
+      if (!isCurrentPrice(body.quoted, now)) {
+        // Müşteri ESKİ fiyata cevap verdi: yeni fiyat onaylanmış sayılamaz.
+        const spoken = body.quoted ? ` (${body.quoted.priceTRY.toLocaleString('tr-TR')} TL)` : '';
+        const text =
+          outcome === 'COMPLETED' && !body.quoted ? 'Müşteri kabul etti ama hangi fiyat olduğu belirsiz. Müşteriyle netleştir'
+          : outcome === 'COMPLETED' ? `Müşteri önceki fiyatı${spoken} kabul etti, güncel fiyatı değil. Müşteriyle netleştir`
+          : f.counterOfferTRY ? 'Müşteri önceki fiyata karşı teklif verdi'
+          : outcome === 'NOT_INTERESTED' ? `Müşteri önceki fiyatı${spoken} reddetti`
+          : ATTENTION[outcome];
+        if (text) {
+          await tx.load.updateMany({
+            where: { ...load, status: 'QUOTED' },
+            data: { ...note(text), ...(f.counterOfferTRY && { counterOfferTRY: f.counterOfferTRY }) },
+          });
+        }
+        return false;
+      }
       if (outcome === 'COMPLETED') {
         await tx.load.updateMany({ where: { ...load, status: 'QUOTED' }, data: { status: 'ACCEPTED', attention: null } });
       } else {
@@ -313,19 +389,27 @@ async function applyOutcome(
         });
       }
       break;
+    }
 
-    case 'CARRIER_CONFIRM':
+    case 'CARRIER_CONFIRM': {
+      const assigned = await assignedContactId(tx, await lockLoad(tx, call.loadId));
+      const warning = outcome === 'COMPLETED' ? await wronglyAccepted(tx, call.loadId, assigned) : null;
+      if (assigned !== call.contactId) {
+        if (warning) await tx.load.update({ where: load, data: { attention: warning } });
+        return false;
+      }
       await tx.load.updateMany({
         where: { ...load, status: 'ACCEPTED' },
         data:
           outcome === 'COMPLETED'
             ? {
-                status: 'ASSIGNED', attention: null,
+                status: 'ASSIGNED', attention: warning,
                 plate: f.plate ?? null, driverName: f.driverName ?? null, driverPhone: f.driverPhone ?? null,
               }
             : note(outcome === 'NOT_INTERESTED' ? 'Seçilen nakliyeci artık gidemiyor' : ATTENTION[outcome]),
       });
       break;
+    }
 
     case 'LOAD_TRACKING':
       await tx.load.update({
@@ -345,6 +429,13 @@ async function applyOutcome(
       });
       break;
   }
+  return true;
+}
+
+/** İşi kilitleyip okur: panelden aynı anda gelen değişiklik sonucu bekler, araya giremez. */
+async function lockLoad(tx: Tx, id: string): Promise<Load | null> {
+  await tx.$executeRaw`SELECT 1 FROM "Load" WHERE id = ${id} FOR UPDATE`;
+  return tx.load.findUnique({ where: { id } });
 }
 
 async function applyInbound(tx: Tx, call: { id: string }, body: FreightFinalize, callerPhone: string | null): Promise<void> {

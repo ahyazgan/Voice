@@ -9,6 +9,8 @@ export type LoadStatus = 'NEW' | 'SOURCING' | 'QUOTED' | 'ACCEPTED' | 'ASSIGNED'
 export interface Offer {
   id: string; status: 'ASKED' | 'OFFERED' | 'DECLINED' | 'NO_ANSWER'; priceTRY: number | null; priceUnit: string | null;
   vatIncluded: boolean | null; availableAt: string | null; verified: boolean; totalTRY: number | null; contactId: string; contact: Contact;
+  /** Cevap alınamadı ve bekleyen araması yok: yeniden sorulabilir. */
+  canAskAgain: boolean;
 }
 export interface FreightCall {
   id: string; scenario: string; direction: string; status: string; outcome: string | null; attempt: number; phoneE164: string | null;
@@ -67,7 +69,8 @@ export const TRACKING: Record<string, string> = {
 
 const Badge = ({ v }: { v: [string, string] | undefined }) => <span className={`badge ${v?.[1] ?? ''}`}>{v?.[0] ?? '—'}</span>;
 export const LoadBadge = ({ s }: { s: LoadStatus }) => <Badge v={LOAD_STATUS[s]} />;
-export const OfferBadge = ({ s }: { s: Offer['status'] }) => <Badge v={OFFER_STATUS[s]} />;
+export const OfferBadge = ({ o }: { o: Pick<Offer, 'status' | 'canAskAgain'> }) =>
+  <Badge v={o.status === 'ASKED' && o.canAskAgain ? ['Fiyat alınamadı', 'warn'] : OFFER_STATUS[o.status]} />;
 export function CallBadge({ c }: { c: FreightCall }) {
   if (c.outcome) return <Badge v={OUTCOME[c.outcome]} />;
   return <Badge v={[CALL_STATUS[c.status] ?? c.status, c.status === 'FAILED' ? 'danger' : 'info']} />;

@@ -3,15 +3,15 @@
 import type { FastifyInstance } from 'fastify';
 import { timingSafeEqual } from 'node:crypto';
 import { Prisma } from '@prisma/client';
-import { FreightFinalizeSchema, normalizePhoneE164 } from '@voice/shared';
+import { FreightFinalizeSchema, normalizePhoneE164, type FreightScenario } from '@voice/shared';
 import { z } from 'zod';
 import { env } from '../config.js';
 import { prisma } from '../db/index.js';
 import { requireInternalSecret } from '../routes/calls.js';
-import { loadRef, offerTotalTRY } from './context.js';
+import { canAskAgain, loadRef, offerTotalTRY } from './context.js';
 import { laneHistory } from './priceMemory.js';
 import { sendFreightMessage, whatsappEnabled } from './whatsapp.js';
-import { finalizeFreightCall, openInbound, planCall } from './service.js';
+import { ACTIVE_CALL, finalizeFreightCall, openInbound, planCall } from './service.js';
 
 const Phone = z.string().transform((v, ctx) => {
   const n = normalizePhoneE164(v);
@@ -130,7 +130,12 @@ export async function freightRoutes(app: FastifyInstance): Promise<void> {
       return { error: 'not_found' };
     }
     const offers = load.offers
-      .map((o) => ({ ...o, totalTRY: offerTotalTRY(o, load.tonnageTon) }))
+      .map((o) => ({
+        ...o,
+        totalTRY: offerTotalTRY(o, load.tonnageTon),
+        canAskAgain: canAskAgain(o.status, load.calls.some((c) =>
+          c.scenario === 'CARRIER_OFFER' && c.contactId === o.contactId && ACTIVE_CALL.some((s) => s === c.status))),
+      }))
       .sort((a, b) => (a.totalTRY ?? Infinity) - (b.totalTRY ?? Infinity));
     return { ...load, refNo: loadRef(load.seq), offers, whatsapp: whatsappEnabled() };
   });
@@ -188,9 +193,9 @@ export async function freightRoutes(app: FastifyInstance): Promise<void> {
     if (load.status === 'NEW') await prisma.load.update({ where: { id: loadId }, data: { status: 'SOURCING' } });
     const results = [];
     for (const c of carriers) {
-      // unique(loadId, contactId): aynı nakliyeciye aynı iş ikinci kez sorulmaz.
       const created = await prisma.carrierOffer.createMany({ data: [{ loadId, contactId: c.id }], skipDuplicates: true });
-      if (created.count === 0) continue;
+      // Daha önce soruldu: yalnızca cevap alınamadıysa ve bekleyen araması yoksa yeniden sor.
+      if (created.count === 0 && !(await reopenOffer(loadId, c.id))) continue;
       results.push({ contactId: c.id, ...(await planCall({ scenario: 'CARRIER_OFFER', contactId: c.id, loadId })) });
     }
     return { called: results.filter((r) => r.status !== 'SKIPPED').length, results };
@@ -213,19 +218,18 @@ export async function freightRoutes(app: FastifyInstance): Promise<void> {
       const offer = await prisma.carrierOffer.findFirst({ where: { id: body.offerId, loadId } });
       if (!offer) return conflict(reply, 'Teklif bu işe ait değil');
     }
-    // Eski fiyatla bekleyen arama varsa düşür: müşteri iki farklı fiyat duymasın.
-    await prisma.freightCall.updateMany({
-      where: { loadId, scenario: 'CUSTOMER_QUOTE', status: { in: ['QUEUED', 'SCHEDULED'] } },
-      data: { status: 'CANCELLED', reason: 'Fiyat değişti' },
-    });
-    await prisma.load.update({
-      where: { id: loadId },
+    // Koşullu: biz okuduktan sonra müşteri eski fiyatı kabul etmiş olabilir.
+    const priced = await prisma.load.updateMany({
+      where: { id: loadId, status: { in: ['NEW', 'SOURCING', 'QUOTED'] } },
       data: {
         status: 'QUOTED', attention: null, counterOfferTRY: null,
         customerPriceTRY: body.priceTRY, customerPriceUnit: body.priceUnit, customerVatIncluded: body.vatIncluded,
         assignedOfferId: body.offerId ?? null,
       },
     });
+    if (!priced.count) return conflict(reply, 'Bu işin fiyatı artık değiştirilemez');
+    // Eski fiyatla bekleyen arama varsa düşür. Süren arama varsa sonucu finalize'da fiyatla karşılaştırılır.
+    await cancelWaiting(loadId, 'CUSTOMER_QUOTE', 'Fiyat değişti');
     return { ok: true, call: body.call ? await planCall({ scenario: 'CUSTOMER_QUOTE', contactId: load.customerId!, loadId }) : null };
   });
 
@@ -245,7 +249,11 @@ export async function freightRoutes(app: FastifyInstance): Promise<void> {
     if (load.status !== 'ACCEPTED') return conflict(reply, 'Müşteri henüz onaylamadı');
     const offer = await prisma.carrierOffer.findFirst({ where: { id: offerId, loadId, status: 'OFFERED' } });
     if (!offer) return conflict(reply, 'Geçerli bir teklif seç');
-    await prisma.load.update({ where: { id: loadId }, data: { assignedOfferId: offer.id, attention: null } });
+    const assigned = await prisma.load.updateMany({
+      where: { id: loadId, status: 'ACCEPTED' }, data: { assignedOfferId: offer.id, attention: null },
+    });
+    if (!assigned.count) return conflict(reply, 'Bu iş için araç az önce kesinleşti');
+    await cancelWaiting(loadId, 'CARRIER_CONFIRM', 'İş yeniden verildi');
     return { ok: true, call: await planCall({ scenario: 'CARRIER_CONFIRM', contactId: offer.contactId, loadId }) };
   });
 
@@ -325,6 +333,27 @@ export async function freightRoutes(app: FastifyInstance): Promise<void> {
 function conflict(reply: { code: (n: number) => unknown }, error: string) {
   reply.code(409);
   return { error };
+}
+
+async function cancelWaiting(loadId: string, scenario: FreightScenario, reason: string): Promise<void> {
+  await prisma.freightCall.updateMany({
+    where: { loadId, scenario, status: { in: ['QUEUED', 'SCHEDULED'] } },
+    data: { status: 'CANCELLED', reason },
+  });
+}
+
+async function reopenOffer(loadId: string, contactId: string): Promise<boolean> {
+  const offer = await prisma.carrierOffer.findUnique({ where: { loadId_contactId: { loadId, contactId } } });
+  if (!offer) return false;
+  const active = await prisma.freightCall.count({
+    where: { loadId, contactId, scenario: 'CARRIER_OFFER', status: { in: [...ACTIVE_CALL] } },
+  });
+  if (!canAskAgain(offer.status, active > 0)) return false;
+  // updatedAt koşulu: düğmeye iki kez basılırsa yalnızca biri geçer.
+  const r = await prisma.carrierOffer.updateMany({
+    where: { id: offer.id, updatedAt: offer.updatedAt }, data: { status: 'ASKED' },
+  });
+  return r.count === 1;
 }
 
 async function createLoad(

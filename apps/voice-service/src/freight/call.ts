@@ -57,6 +57,14 @@ export function buildFreightOptions(deps: Deps): PlatformCallOptions {
         outcome: turn.outcome,
         ...(ctx.phoneE164 && { phoneE164: ctx.phoneE164 }),
         fields: turn.fields,
+        ...(ctx.scenario === 'CUSTOMER_QUOTE' &&
+          ctx.approvedPriceTRY && {
+            quoted: {
+              priceTRY: ctx.approvedPriceTRY,
+              priceUnit: ctx.approvedPriceUnit ?? 'TOTAL',
+              vatIncluded: ctx.approvedVatIncluded ?? null,
+            },
+          }),
         durationSec: summary.durationSec,
         costTRY: summary.costBreakdown.totalTRY,
         // Kayıt istemeyen kişinin konuşma dökümü de saklanmaz; yalnızca iş bilgisi kalır.

@@ -43,7 +43,7 @@ export function createPrismaMock() {
     },
     freightContact: { findUnique: fn(), findUniqueOrThrow: fn(), findMany: fn(async () => []), create: fn(), createMany: fn(), update: fn(), upsert: fn() },
     load: { findUnique: fn(), findUniqueOrThrow: fn(), findMany: fn(async () => []), create: fn(), update: fn(), updateMany: fn(async () => ({ count: 1 })) },
-    carrierOffer: { findFirst: fn(), findUniqueOrThrow: fn(), createMany: fn(async () => ({ count: 1 })), updateMany: fn(async () => ({ count: 1 })) },
+    carrierOffer: { findFirst: fn(), findUnique: fn(), findUniqueOrThrow: fn(), createMany: fn(async () => ({ count: 1 })), updateMany: fn(async () => ({ count: 1 })) },
     freightCall: { findUnique: fn(), findUniqueOrThrow: fn(), findMany: fn(async () => []), create: fn(), update: fn(), updateMany: fn(async () => ({ count: 1 })), upsert: fn(), count: fn(async () => 0) },
     freightMessage: { create: fn() },
     $executeRaw: fn(async () => 0),

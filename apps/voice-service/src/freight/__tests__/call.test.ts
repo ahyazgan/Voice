@@ -34,6 +34,16 @@ describe('freight call köprüsü', () => {
     expect(finalize.mock.calls[0]![1].fields.priceTRY).toBe(1000);
   });
 
+  it('müşteriye söylenen fiyat sonuca eklenir; diğer aramalarda fiyat gitmez', () => {
+    const finalize = vi.fn(async (_id: string, _b: FreightFinalize) => undefined);
+    const end = (c: Parameters<typeof buildFreightOptions>[0]['ctx']) =>
+      buildFreightOptions({ ctx: c, finalize, llm: new ScriptedFreightLLM() }).onEnd?.({ reason: 'x', transcript: [] });
+    end({ ...ctx, scenario: 'CUSTOMER_QUOTE', approvedPriceTRY: 195000, approvedPriceUnit: 'TOTAL', approvedVatIncluded: false });
+    expect(finalize.mock.calls[0]![1].quoted).toEqual({ priceTRY: 195000, priceUnit: 'TOTAL', vatIncluded: false });
+    end(ctx);
+    expect(finalize.mock.calls[1]![1].quoted).toBeUndefined();
+  });
+
   it('platforma aranacak kişi verilir; telefon yoksa başlatılmaz', async () => {
     let got: PlatformCallOptions | undefined;
     const platform = { name: 'x', startCall: async (o: PlatformCallOptions) => ((got = o), { callId: 'f1', end: async () => undefined }) };

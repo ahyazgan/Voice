@@ -139,6 +139,14 @@ export const FreightFinalizeSchema = z.object({
   outcome: FreightOutcomeSchema,
   phoneE164: z.string().optional(),
   fields: FreightFieldsSchema.default({}),
+  /** CUSTOMER_QUOTE: robotun müşteriye GERÇEKTEN söylediği fiyat. Panelde fiyat değişmiş olabilir. */
+  quoted: z
+    .object({
+      priceTRY,
+      priceUnit: z.enum(['TOTAL', 'PER_TON']),
+      vatIncluded: z.boolean().nullable(),
+    })
+    .optional(),
   durationSec: z.number().nonnegative(),
   costTRY: z.number().nonnegative().default(0),
   transcript: z

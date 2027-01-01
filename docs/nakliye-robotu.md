@@ -23,6 +23,9 @@ Robotu arayan nakliyeciler de araç tipi ve bölgesiyle listene eklenir.
 - Bilgileri geri okuyup onay almadan kaydı "teyitli" saymaz.
 - "Beni aramayın" diyen bir daha aranmaz. İYS reddi işaretli nakliyeciye iş teklif edilmez.
 - Aramalar `CALL_WINDOW_*` saatleri içinde yapılır, günlük kişi başı sınır vardır.
+- Arama sürerken fiyatı değiştirirsen, müşterinin eski fiyata verdiği onay yeni fiyata sayılmaz; panelde uyarı çıkar.
+- İşi başka nakliyeciye verirsen öncekinin araç bilgisi kaydedilmez; yine de kabul ettiyse panel onu aramanı ister.
+- Ulaşılamayan nakliyeciye aynı iş yeniden sorulabilir; fiyat veren veya "gitmem" diyen tekrar aranmaz.
 - Müşteri karşı teklif verirse robot pazarlık yapmaz, panelde uyarı çıkar.
 
 ## 1. Telefonsuz dene (yazışarak)

@@ -1,6 +1,6 @@
 // freight/context.ts — robota ne söyleneceğinin (ve SÖYLENMEYECEĞİNİN) tek noktası. Saf.
 
-import type { CarrierOffer, FreightContact, Load, LoadStatus } from '@prisma/client';
+import type { CarrierOffer, FreightContact, Load, LoadStatus, OfferStatus } from '@prisma/client';
 import type { FreightCallContext, FreightScenario } from '@voice/shared';
 
 export const loadRef = (seq: number): string => `YK-${1000 + seq}`;
@@ -63,6 +63,10 @@ export function blockReason(
   if (valid && (!load || !valid.includes(load.status))) return 'İşin durumu değişti';
   return null;
 }
+
+/** Cevap alınamamış ve süren/bekleyen araması olmayan nakliyeciye iş yeniden sorulabilir. */
+export const canAskAgain = (status: OfferStatus, hasActiveCall: boolean): boolean =>
+  !hasActiveCall && (status === 'ASKED' || status === 'NO_ANSWER');
 
 /** Karşılaştırma için teklifi toplam TL'ye çevirir (KDV durumunu DEĞİŞTİRMEZ). */
 export function offerTotalTRY(

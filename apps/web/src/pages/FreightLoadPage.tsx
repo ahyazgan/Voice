@@ -85,7 +85,7 @@ export function FreightLoadPage() {
                 {l.offers.map((o) => (
                   <tr key={o.id}>
                     <td>{o.contact.name}<div className="dim num">{o.contact.phoneE164}</div></td>
-                    <td><OfferBadge s={o.status} />{o.status === 'OFFERED' && !o.verified && <div style={{ color: 'var(--warn)' }}>Teyitsiz, önce doğrula</div>}</td>
+                    <td><OfferBadge o={o} />{o.status === 'OFFERED' && !o.verified && <div style={{ color: 'var(--warn)' }}>Teyitsiz, önce doğrula</div>}</td>
                     <td className="num">{price(o.priceTRY, o.priceUnit, o.vatIncluded)}</td>
                     <td className="num">{tl(o.totalTRY)}</td>
                     <td>{o.availableAt ?? '—'}</td>
@@ -191,19 +191,21 @@ function AskCarriers({ load, busy, onAsk }: { load: LoadDetail; busy: boolean; o
   });
   const [q, setQ] = useState(load.vehicleType ?? '');
   const [sel, setSel] = useState<Set<string>>(new Set());
-  const asked = new Set(load.offers.map((o) => o.contactId));
+  const asked = new Set(load.offers.filter((o) => !o.canAskAgain).map((o) => o.contactId));
+  const again = new Set(load.offers.filter((o) => o.canAskAgain).map((o) => o.contactId));
   const lc = (s: string) => s.toLocaleLowerCase('tr-TR');
   const list = data.filter(
     (c) => !asked.has(c.id) && !c.doNotCall && !c.iysRejected &&
       lc(q).split(/\s+/).every((w) => lc([c.name, c.companyName, c.vehicleTypes, c.regions].join(' ')).includes(w)),
   );
   const ids = [...sel].filter((id) => !asked.has(id));
+  const fresh = list.filter((c) => !again.has(c.id)); // daha önce aranan, toplu seçime girmez
   return (
     <section className="card">
       <h3 className="section-title">Nakliyecilere sor</h3>
       <div className="row" style={{ marginBottom: 12 }}>
         <input className="input" style={{ flex: '1 1 220px' }} aria-label="Nakliyeci ara" placeholder="Araç tipi, bölge veya isim" value={q} onChange={(e) => setQ(e.target.value)} />
-        <button className="btn ghost sm" disabled={!list.length} onClick={() => setSel(new Set(list.map((c) => c.id)))}>Listedekileri seç</button>
+        <button className="btn ghost sm" disabled={!fresh.length} onClick={() => setSel(new Set(fresh.map((c) => c.id)))}>Yeni olanları seç</button>
         <button className="btn" disabled={busy || !ids.length} onClick={() => { onAsk(ids); setSel(new Set()); }}>
           Robot {ids.length || ''} nakliyeciyi arasın
         </button>
@@ -218,6 +220,7 @@ function AskCarriers({ load, busy, onAsk }: { load: LoadDetail; busy: boolean; o
             />
             <span>{c.name}</span>
             <span className="dim">{[c.vehicleTypes, c.regions].filter(Boolean).join(', ')}</span>
+            {again.has(c.id) && <span className="badge warn">Arandı, fiyat alınamadı</span>}
           </label>
         ))}
       </div>
