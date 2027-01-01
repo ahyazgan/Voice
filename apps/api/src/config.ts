@@ -91,6 +91,31 @@ const EnvSchema = z.object({
   // Stuck-call reaper: API yarıda çökerse RUNNING'de takılı kalan aramaları
   // (finalize gelmedi) bu aralıkla FAILED'a çeker (CALL_TIMEOUT_MS'ten eski).
   REAPER_INTERVAL_MS: z.coerce.number().int().positive().default(5 * 60 * 1000),
+
+  // --- Nakliye robotu ---
+  // Fiyat hafızasında KDV dahil/hariç teklifleri aynı tabana getirmek için oran.
+  FREIGHT_VAT_RATE: z.coerce.number().min(0).max(50).default(20),
+  // WhatsApp Business Cloud API. İkisi de boşsa yazılı teyit KAPALI.
+  WHATSAPP_TOKEN: z.string().optional(),
+  WHATSAPP_PHONE_NUMBER_ID: z.string().optional(),
+  WHATSAPP_API_VERSION: z.string().regex(/^v\d+\.\d+$/).default('v23.0'),
+  // Meta'da onaylattığın "utility" şablonlarının adları (dil: tr).
+  WHATSAPP_TEMPLATE_QUOTE: z.string().default('teklif_teyidi'),
+  WHATSAPP_TEMPLATE_CARRIER: z.string().default('is_teyidi'),
+  WHATSAPP_TEMPLATE_VEHICLE: z.string().default('arac_bilgisi'),
+  // Bir numara günde en çok kaç kez aranır (tüm nakliye senaryoları toplamı).
+  FREIGHT_MAX_CALLS_PER_DAY: z.coerce.number().int().positive().default(4),
+  // Cevap vermeyen kaç dakika sonra, toplam en çok kaç kez aranır.
+  FREIGHT_RETRY_MINUTES: z.coerce.number().int().positive().default(60),
+  FREIGHT_MAX_ATTEMPTS: z.coerce.number().int().positive().default(2),
+  // Web sitesi formu → POST /api/freight/leads. Sunucudan sunucuya kullanılır;
+  // boşsa uç KAPALI (503). Tarayıcı koduna ASLA koyma.
+  FREIGHT_LEAD_SECRET: z.string().optional(),
+  // true: form gelir gelmez robot müşteriyi arar (arama saatleri içinde).
+  FREIGHT_LEAD_AUTOCALL: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
 });
 
 export const env = EnvSchema.parse(process.env);

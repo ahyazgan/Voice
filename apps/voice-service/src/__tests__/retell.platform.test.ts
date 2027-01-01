@@ -25,6 +25,7 @@ import type {
 import {
   RetellOrchestrationPlatform,
   handleRetellWebSocket,
+  parseRetellPath,
 } from '../providers/platform/retell.js';
 
 // --- Sahte Retell WS --------------------------------------------------------
@@ -170,16 +171,18 @@ describe('handleRetellWebSocket — tur köprüsü', () => {
       response_id: 3,
       transcript: [{ role: 'user', content: 'Evet benim' }],
     });
-    await vi.waitFor(() => expect(ws.sent.length).toBeGreaterThan(0));
+    await vi.waitFor(() => expect(ws.sent.length).toBeGreaterThan(1));
 
     expect(scripted.turns).toEqual(['Evet benim']);
-    expect(ws.sent[0]).toMatchObject({
+    // İlk frame = begin message (KVKK anonsu); Retell onu response_id 0 ile bekler.
+    expect(ws.sent[0]).toMatchObject({ response_id: 0, content: 'Kayıt rıza anonsu.' });
+    expect(ws.sent[1]).toMatchObject({
       response_type: 'response',
       response_id: 3,
       content: 'Ayşe Hanım merhaba.',
       content_complete: true,
     });
-    expect((ws.sent[0] as { end_call?: boolean }).end_call).toBeUndefined();
+    expect((ws.sent[1] as { end_call?: boolean }).end_call).toBeUndefined();
   });
 
   it('terminal karar → end_call:true + onEnd outcome ile tetiklenir', async () => {
@@ -201,8 +204,8 @@ describe('handleRetellWebSocket — tur köprüsü', () => {
       transcript: [{ role: 'user', content: 'Onaylıyorum' }],
     });
 
-    await vi.waitFor(() => expect(ws.sent.length).toBeGreaterThan(0));
-    expect(ws.sent[0]).toMatchObject({ end_call: true, content: 'Teyit ettim, iyi günler.' });
+    await vi.waitFor(() => expect(ws.sent.length).toBeGreaterThan(1));
+    expect(ws.sent[1]).toMatchObject({ end_call: true, content: 'Teyit ettim, iyi günler.' });
     await vi.waitFor(() =>
       expect(scripted.ended).toContainEqual({ reason: 'state_terminal:PROMISE_TO_PAY', outcome: 'PROMISE_TO_PAY' }),
     );
@@ -215,9 +218,9 @@ describe('handleRetellWebSocket — tur köprüsü', () => {
 
     ws.feed({ interaction_type: 'ping_pong', timestamp: 123 });
     ws.feed({ interaction_type: 'update_only' });
-    // kısa bekleme: hiçbir frame gönderilmemeli
+    // kısa bekleme: açılış dışında frame gönderilmemeli
     await new Promise((r) => setTimeout(r, 30));
-    expect(ws.sent).toHaveLength(0);
+    expect(ws.sent).toHaveLength(1);
   });
 
   it('eşleşmeyen callId → 1011 ile kapatır', async () => {
@@ -231,4 +234,108 @@ describe('handleRetellWebSocket — tur köprüsü', () => {
     await handleRetellWebSocket(ws as unknown as WebSocket, 'nonexistent_call', 0);
     expect(closeSpy).toHaveBeenCalledWith(1011);
   });
+
+  it('Retell WS yolunda KENDİ call_id\'si gelir → yine eşleşir', async () => {
+    await place('call_ws_id', []);
+    const ws = new FakeWs();
+    await handleRetellWebSocket(ws as unknown as WebSocket, 'retell_call_ws_id', 0);
+    expect(ws.closed).toBe(false);
+    expect(ws.sent[0]).toMatchObject({ response_id: 0 });
+  });
+
+  it('terminal turda end-call REST\'i hemen ATILMAZ (veda cümlesi yarıda kesilmesin)', async () => {
+    await place('call_ws_bye', [
+      { reply: 'İyi günler.', state: 'closing', shouldHangup: true, outcome: 'REFUSED' },
+    ]);
+    const ws = new FakeWs();
+    await handleRetellWebSocket(ws as unknown as WebSocket, 'call_ws_bye');
+    ws.feed({ interaction_type: 'response_required', response_id: 1, transcript: [{ role: 'user', content: 'yok' }] });
+    await vi.waitFor(() => expect(ws.sent.length).toBe(2));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(fetchMock).toHaveBeenCalledTimes(1); // yalnızca create-phone-call
+    expect(ws.closed).toBe(false);
+  });
+
+  it('terminal tur + WS kapanışı → onEnd yalnızca BİR kez', async () => {
+    const scripted = await place('call_ws_once', [
+      { reply: 'İyi günler.', state: 'closing', shouldHangup: true, outcome: 'REFUSED' },
+    ]);
+    fetchMock.mockResolvedValue({ ok: true, json: async () => ({}) });
+    const ws = new FakeWs();
+    await handleRetellWebSocket(ws as unknown as WebSocket, 'call_ws_once');
+    ws.feed({ interaction_type: 'response_required', response_id: 1, transcript: [{ role: 'user', content: 'yok' }] });
+    await vi.waitFor(() => expect(ws.sent.length).toBe(2));
+    ws.close();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(scripted.ended).toHaveLength(1);
+  });
+
+  it('reminder_required → eski söz tekrar işlenmez, sessizlik işareti gelir', async () => {
+    const scripted = await place('call_ws_silence', [
+      { reply: 'Orada mısınız?', state: 'remind', shouldHangup: false },
+    ]);
+    const ws = new FakeWs();
+    await handleRetellWebSocket(ws as unknown as WebSocket, 'call_ws_silence');
+    ws.feed({ interaction_type: 'reminder_required', response_id: 2, transcript: [{ role: 'user', content: 'ödemem' }] });
+    await vi.waitFor(() => expect(scripted.turns).toEqual(['(sessizlik)']));
+  });
+});
+
+describe('cevapsız arama', () => {
+  it('telefon açılmazsa onEnd çağrılır (worker kilitlenmez)', async () => {
+    vi.useFakeTimers();
+    try {
+      fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({ call_id: 'r_na' }) });
+      fetchMock.mockResolvedValue({
+        ok: true, json: async () => ({ call_status: 'not_connected', disconnection_reason: 'dial_no_answer' }),
+      });
+      const platform = new RetellOrchestrationPlatform({ apiKey: 'k', agentId: 'a', fromNumberE164: '+90' });
+      const scripted = scriptedOptions('call_na', []);
+      await platform.startCall(scripted.options);
+      await vi.advanceTimersByTimeAsync(11_000);
+      expect(scripted.ended).toEqual([{ reason: 'not_connected:dial_no_answer' }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('handleRetellWebSocket — gelen arama', () => {
+  it('direction=inbound → onInbound oturumu kurar, robot ilk sözü söyler', async () => {
+    const scripted = scriptedOptions('in_1', [
+      { reply: 'Nereden nereye?', state: 'INBOUND', shouldHangup: false },
+    ]);
+    const onInbound = vi.fn(async () => scripted.options);
+    const ws = new FakeWs();
+    const done = handleRetellWebSocket(ws as unknown as WebSocket, 'retell_in_1', 500, onInbound);
+    expect(ws.sent[0]).toMatchObject({ response_type: 'config', config: { call_details: true } });
+    // Oturum kurulmadan gelen tur kaybolmamalı.
+    ws.feed({ interaction_type: 'response_required', response_id: 1, transcript: [{ role: 'user', content: 'Yüküm var' }] });
+    ws.feed({ interaction_type: 'call_details', call: { direction: 'inbound', from_number: '+905321112233' } });
+    await done;
+    expect(onInbound).toHaveBeenCalledWith({ retellCallId: 'retell_in_1', fromNumber: '+905321112233' });
+    await vi.waitFor(() => expect(scripted.turns).toEqual(['Yüküm var']));
+    expect(ws.sent[1]).toMatchObject({ response_id: 0, content: 'Kayıt rıza anonsu.' });
+  });
+
+  it('aktarma: transfer_number gönderilir, end_call gönderilmez', async () => {
+    const scripted = scriptedOptions('in_2', [
+      { reply: 'Bağlıyorum.', state: 'INBOUND', shouldHangup: true, transferTo: '+905000000000' },
+    ]);
+    const ws = new FakeWs();
+    const done = handleRetellWebSocket(ws as unknown as WebSocket, 'retell_in_2', 500, async () => scripted.options);
+    ws.feed({ interaction_type: 'call_details', call: { direction: 'inbound' } });
+    await done;
+    ws.feed({ interaction_type: 'response_required', response_id: 1, transcript: [{ role: 'user', content: 'yetkili' }] });
+    await vi.waitFor(() => expect(ws.sent.length).toBe(3));
+    expect(ws.sent[2]).toMatchObject({ transfer_number: '+905000000000' });
+    expect((ws.sent[2] as { end_call?: boolean }).end_call).toBeUndefined();
+  });
+});
+
+it('parseRetellPath: iki token biçimi', () => {
+  expect(parseRetellPath('/llm-websocket/abc')).toEqual({ callId: 'abc', pathToken: null });
+  expect(parseRetellPath('/llm-websocket/sir/abc')).toEqual({ callId: 'abc', pathToken: 'sir' });
+  expect(parseRetellPath('/llm-websocket/abc?token=sir')).toEqual({ callId: 'abc', pathToken: null });
+  expect(parseRetellPath('/control')).toBeNull();
 });

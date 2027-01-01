@@ -7,6 +7,10 @@ import { DebtorsUploadPage } from './pages/DebtorsUploadPage.js';
 import { CampaignsListPage } from './pages/CampaignsListPage.js';
 import { CallsListPage } from './pages/CallsListPage.js';
 import { CallDetailPage } from './pages/CallDetailPage.js';
+import { FreightLoadsPage } from './pages/FreightLoadsPage.js';
+import { FreightLoadPage } from './pages/FreightLoadPage.js';
+import { FreightContactsPage } from './pages/FreightContactsPage.js';
+import { FreightCallsPage } from './pages/FreightCallsPage.js';
 import { LoginPage } from './pages/LoginPage.js';
 
 interface MeResponse {
@@ -45,8 +49,13 @@ export function App() {
         element={
           <div className="app">
             <aside className="sidebar">
-              <h1>Tahsilat Paneli</h1>
+              <h1>Arama Robotu</h1>
               <nav>
+                <div className="nav-group">Nakliye</div>
+                <NavLink to="/freight/loads">Yükler</NavLink>
+                <NavLink to="/freight/contacts">Nakliyeciler ve müşteriler</NavLink>
+                <NavLink to="/freight/calls">Görüşmeler</NavLink>
+                <div className="nav-group">Tahsilat</div>
                 <NavLink to="/dashboard">Genel Bakış</NavLink>
                 <NavLink to="/debtors">Borçlular</NavLink>
                 <NavLink to="/campaigns">Kampanyalar</NavLink>
@@ -64,7 +73,11 @@ export function App() {
             </aside>
             <main className="content">
               <Routes>
-                <Route path="/" element={<Navigate to="/dashboard" replace />} />
+                <Route path="/" element={<Navigate to="/freight/loads" replace />} />
+                <Route path="/freight/loads" element={<FreightLoadsPage />} />
+                <Route path="/freight/loads/:id" element={<FreightLoadPage />} />
+                <Route path="/freight/contacts" element={<FreightContactsPage />} />
+                <Route path="/freight/calls" element={<FreightCallsPage />} />
                 <Route path="/dashboard" element={<DashboardPage />} />
                 <Route path="/debtors" element={<DebtorsListPage />} />
                 <Route path="/debtors/upload" element={<DebtorsUploadPage />} />

@@ -4,12 +4,14 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "NODE_OPTIONS=\"--conditions=@voice/source\" tsx watch src/server.ts",
+    "dev": "tsx watch --conditions=@voice/source --env-file=../../.env src/server.ts",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "openai:test": "node --env-file=../../.env --import tsx scripts/test-openai-turn.ts",
+    "freight:chat": "node --conditions=@voice/source --env-file=../../.env --import tsx scripts/freight-chat.ts",
+    "retell:setup": "node --conditions=@voice/source --env-file=../../.env --import tsx scripts/retell-setup.ts",
     "tts:test": "node --env-file=../../.env --import tsx scripts/test-tts.ts"
   },
   "dependencies": {

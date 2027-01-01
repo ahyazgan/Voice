@@ -142,3 +142,168 @@ model TranscriptTurn {
 
   @@index([callId, at])
 }
+
+// =============================================================================
+// NAKLİYE ROBOTU — tahsilat tablolarından bağımsız.
+// Para alanları (…TRY) TAM TL'dir; tahsilattaki kuruş alanlarıyla karıştırma.
+// =============================================================================
+
+enum FreightContactType {
+  CARRIER
+  CUSTOMER
+}
+
+enum LoadStatus {
+  NEW        // talep alındı
+  SOURCING   // nakliyecilerden fiyat toplanıyor
+  QUOTED     // onaylı fiyat müşteriye iletiliyor
+  ACCEPTED   // müşteri kabul etti
+  ASSIGNED   // nakliyeci + araç kesinleşti
+  IN_TRANSIT
+  DELIVERED
+  CANCELLED
+}
+
+enum OfferStatus {
+  ASKED
+  OFFERED
+  DECLINED
+  NO_ANSWER
+}
+
+model FreightContact {
+  id           String             @id @default(cuid())
+  type         FreightContactType
+  name         String
+  companyName  String?
+  phoneE164    String             @unique
+  vehicleTypes String?
+  regions      String?
+  // İYS'de ret verdiyse ticari teklif araması yapılmaz.
+  iysRejected  Boolean            @default(false)
+  // "Beni aramayın" dedi → hiçbir senaryoda aranmaz.
+  doNotCall    Boolean            @default(false)
+  // WhatsApp'tan yazılı teyit almayı kabul etti (Meta kuralı: izinsiz yazılmaz).
+  waOptIn      Boolean            @default(false)
+  notes        String?
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+
+  loads  Load[]
+  offers CarrierOffer[]
+  calls  FreightCall[]
+  messages FreightMessage[]
+
+  @@index([type])
+}
+
+model Load {
+  id         String     @id @default(cuid())
+  seq        Int        @unique @default(autoincrement())
+  status     LoadStatus @default(NEW)
+  source     String     @default("MANUAL") // MANUAL | PHONE | WEB
+  customerId String?
+
+  cargoType     String?
+  vehicleType   String?
+  tonnageTon    Float?
+  pickup        String?
+  dropoff       String?
+  loadDate      String?
+  // Robot bunu nakliyeciye SÖYLEYEBİLİR; müşteri adı/fiyatı yazma.
+  notes         String?
+  // Yalnızca panelde görünür, robota hiç gönderilmez.
+  internalNotes String?
+
+  customerPriceTRY    Int?
+  customerPriceUnit   String?
+  customerVatIncluded Boolean?
+  counterOfferTRY     Int?
+
+  assignedOfferId String?
+  plate           String?
+  driverName      String?
+  driverPhone     String?
+  trackingStatus  String?
+  locationText    String?
+  etaText         String?
+
+  // Doluysa panelde "ilgilen" uyarısı (karşı teklif, ret, sorun, geri arama...).
+  attention String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  customer FreightContact? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  offers   CarrierOffer[]
+  calls    FreightCall[]
+  messages FreightMessage[]
+
+  @@index([status, createdAt])
+}
+
+model CarrierOffer {
+  id          String      @id @default(cuid())
+  loadId      String
+  contactId   String
+  status      OfferStatus @default(ASKED)
+  priceTRY    Int?
+  priceUnit   String?
+  vatIncluded Boolean?
+  availableAt String?
+  // false: arama teyit edilmeden kesildi, fiyatı kullanmadan önce doğrula.
+  verified    Boolean     @default(false)
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  load    Load           @relation(fields: [loadId], references: [id], onDelete: Cascade)
+  contact FreightContact @relation(fields: [contactId], references: [id], onDelete: Cascade)
+
+  // Nakliyeci başına tek teklif kaydı. Cevap alınamadıysa aynı kayıtla yeniden sorulur.
+  @@unique([loadId, contactId])
+}
+
+model FreightCall {
+  id           String     @id @default(cuid())
+  scenario     String
+  direction    String     @default("OUTBOUND")
+  status       CallStatus @default(QUEUED)
+  outcome      String?
+  attempt      Int        @default(1)
+  phoneE164    String?
+  contactId    String?
+  loadId       String?
+  fields       Json?
+  transcript   Json?
+  durationSec  Int?
+  costTRY      Float?
+  // Atlandıysa/başarısızsa nedeni (panelde gösterilir).
+  reason       String?
+  scheduledFor DateTime?
+  startedAt    DateTime?
+  endedAt      DateTime?
+  createdAt    DateTime   @default(now())
+
+  contact FreightContact? @relation(fields: [contactId], references: [id], onDelete: SetNull)
+  load    Load?           @relation(fields: [loadId], references: [id], onDelete: SetNull)
+
+  @@index([phoneE164, startedAt])
+  @@index([loadId])
+  @@index([status, startedAt])
+  @@index([createdAt])
+}
+
+model FreightMessage {
+  id          String   @id @default(cuid())
+  loadId      String
+  contactId   String
+  kind        String // QUOTE_ACCEPTED | CARRIER_JOB | VEHICLE_INFO
+  status      String // SENT | FAILED | SKIPPED
+  error       String?
+  waMessageId String?
+  createdAt   DateTime @default(now())
+
+  load    Load           @relation(fields: [loadId], references: [id], onDelete: Cascade)
+  contact FreightContact @relation(fields: [contactId], references: [id], onDelete: Cascade)
+
+  @@index([loadId, createdAt])
+}

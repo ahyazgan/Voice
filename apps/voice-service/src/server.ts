@@ -2,17 +2,20 @@ import { WebSocketServer } from 'ws';
 import { createServer, type IncomingMessage } from 'node:http';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
-import { DebtorSchema, PriorCallSummarySchema, type Debtor, type PriorCallSummary } from '@voice/shared';
+import { DebtorSchema, FreightCallContextSchema, PriorCallSummarySchema, type Debtor, type PriorCallSummary } from '@voice/shared';
 import { env } from './config.js';
 import { logger, LATENCY_TARGET_MS } from './telemetry.js';
 import { loadProviders } from './providers/index.js';
 import { Orchestrator } from './orchestrator.js';
 import { startPlatformCall } from './phase1.js';
-import { handleRetellWebSocket } from './providers/platform/retell.js';
+import { handleRetellWebSocket, parseRetellPath } from './providers/platform/retell.js';
+import { loadFreightLLM } from './freight/llm.js';
+import { openInboundFreight, startFreightCall } from './freight/call.js';
 import { handleVapiChatCompletion, type VapiChatRequest } from './providers/platform/vapi.js';
 import { handleTelnyxMediaWs } from './providers/telephony/telnyx.js';
 
 const providers = loadProviders();
+const freightLLM = loadFreightLLM();
 
 /** Zod çıktısındaki `invoiceRef?: string | undefined`'i strict optional Debtor'a indirger. */
 function toDebtor(d: z.infer<typeof DebtorSchema>): Debtor {
@@ -77,13 +80,13 @@ function vapiAuthorized(req: IncomingMessage): boolean {
 }
 
 /** Gelen WS upgrade'i: ?token= query'sini INBOUND_WS_TOKEN ile doğrular. */
-function inboundTokenOk(req: IncomingMessage): boolean {
+function inboundTokenOk(req: IncomingMessage, pathToken: string | null = null): boolean {
   const secret = env.INBOUND_WS_TOKEN;
   if (!secret) {
     logger.warn('INBOUND_WS_TOKEN yok — gelen WS auth KAPALI (yalnızca dev)');
     return true;
   }
-  const token = new URL(req.url ?? '', 'http://x').searchParams.get('token') ?? '';
+  const token = pathToken ?? new URL(req.url ?? '', 'http://x').searchParams.get('token') ?? '';
   return secretEquals(token, secret);
 }
 
@@ -164,16 +167,23 @@ if (env.VOICE_MODE === 'platform') {
       return;
     }
 
-    // /llm-websocket/{callId} — son segment bizim callId.
-    const llmMatch = path.match(/^\/llm-websocket\/(.+)$/);
+    const llmMatch = parseRetellPath(req.url ?? '');
     if (llmMatch) {
-      if (!inboundTokenOk(req)) {
+      if (!inboundTokenOk(req, llmMatch.pathToken)) {
         socket.destroy();
         return;
       }
-      const callId = decodeURIComponent(llmMatch[1]!);
+      const { callId } = llmMatch;
       llmWss.handleUpgrade(req, socket, head, (ws) => {
-        void handleRetellWebSocket(ws, callId);
+        void handleRetellWebSocket(
+          ws,
+          callId,
+          undefined,
+          env.FREIGHT_INBOUND_ENABLED ? (call) => openInboundFreight(call, freightLLM) : undefined,
+        ).catch((err) => {
+          logger.error({ err }, 'retell ws attach failed');
+          ws.close(1011, 'internal');
+        });
       });
       return;
     }
@@ -186,6 +196,34 @@ if (env.VOICE_MODE === 'platform') {
     ws.once('message', async (raw) => {
       try {
         const msg = JSON.parse(raw.toString());
+        // Konuşma bitince onComplete kontrol WS'ini kapatır; o kapanış aramayı
+        // KESMEMELİ (robot hâlâ veda cümlesini söylüyor olabilir). Yalnızca worker
+        // erken koparsa aramayı sonlandırırız.
+        let completed = false;
+        const onComplete = (reason: string): void => {
+          completed = true;
+          if (ws.readyState === ws.OPEN) ws.close(1000, reason);
+        };
+
+        if (msg?.type === 'start' && msg.kind === 'freight') {
+          const ctx = FreightCallContextSchema.safeParse(msg.freight);
+          if (!ctx.success) {
+            ws.close(1002, 'invalid freight frame');
+            return;
+          }
+          const session = await startFreightCall({
+            platform: providers.platform,
+            llm: freightLLM,
+            ctx: ctx.data,
+            onComplete,
+          });
+          if (ws.readyState === ws.OPEN) ws.send(JSON.stringify({ type: 'started', callId: ctx.data.callId }));
+          ws.on('close', () => {
+            if (!completed) void session.end('ws_closed');
+          });
+          return;
+        }
+
         const parsed = DebtorSchema.safeParse(msg?.debtor);
         if (msg?.type !== 'start' || !parsed.success) {
           ws.close(1002, 'invalid start frame');
@@ -203,12 +241,12 @@ if (env.VOICE_MODE === 'platform') {
             consentToRecord: msg.consent === true,
             ...(priorCall ? { priorCall } : {}),
           },
-          onComplete: (reason) => {
-            if (ws.readyState === ws.OPEN) ws.close(1000, reason);
-          },
+          onComplete,
         });
         ws.send(JSON.stringify({ type: 'started', callId }));
-        ws.on('close', () => void session.end('ws_closed'));
+        ws.on('close', () => {
+          if (!completed) void session.end('ws_closed');
+        });
       } catch (err) {
         logger.error({ err }, 'platform start failed');
         ws.close(1011, 'internal');

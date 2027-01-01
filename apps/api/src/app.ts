@@ -20,6 +20,7 @@ import { pingRedis } from './queue/index.js';
 import { prisma } from './db/index.js';
 import { verifyToken } from './auth/token.js';
 import { bearer } from './routes/auth.js';
+import { freightRoutes } from './freight/routes.js';
 import { PII_REDACT } from '@voice/shared';
 
 export async function buildApp(): Promise<FastifyInstance> {
@@ -42,6 +43,11 @@ export async function buildApp(): Promise<FastifyInstance> {
         error: 'validation',
         issues: err.issues.map((i) => ({ path: i.path.join('.'), message: i.message })),
       });
+    }
+    // Prisma "kayıt bulunamadı" (P2025): istemci hatası, 500 değil.
+    if ((err as { code?: string }).code === 'P2025') {
+      reply.code(404);
+      return reply.send({ error: 'not_found' });
     }
     req.log.error({ err }, 'unhandled route error');
     const status = err.statusCode && err.statusCode >= 400 ? err.statusCode : 500;
@@ -74,6 +80,8 @@ export async function buildApp(): Promise<FastifyInstance> {
     if (!url.startsWith('/api/')) return; // /health vb.
     if (url === '/api/login') return;
     if (url.endsWith('/finalize') && req.method === 'POST') return; // internal-secret korur
+    if (url === '/api/freight/inbound') return; // internal-secret korur
+    if (url === '/api/freight/leads') return; // x-lead-secret korur
     const token = bearer(req.headers.authorization);
     if (!token || !verifyToken(token, env.PANEL_AUTH_SECRET)) {
       reply.code(401);
@@ -85,6 +93,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(campaignsRoutes, { prefix: '/api' });
   await app.register(callsRoutes, { prefix: '/api' });
   await app.register(statsRoutes, { prefix: '/api' });
+  await app.register(freightRoutes, { prefix: '/api' });
   await app.register(authRoutes, { prefix: '/api' });
   // /metrics — /api dışında; preHandler auth guard'ından muaf (Prometheus scrape).
   await app.register(metricsRoutes);

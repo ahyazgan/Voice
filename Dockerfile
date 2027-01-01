@@ -14,6 +14,8 @@ FROM node:20-slim AS base
 ENV PNPM_HOME=/pnpm
 ENV PATH="$PNPM_HOME:$PATH"
 RUN corepack enable
+# Prisma motoru OpenSSL ister; slim imajda kurulu gelmez.
+RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /repo
 
 # --- Ortak builder: install + prisma generate + tüm paketleri build ---
@@ -41,5 +43,8 @@ CMD ["node", "dist/server.js"]
 
 # --- web (statik SPA, nginx ile) ---
 FROM nginx:alpine AS web
+# Panelin /api istekleri buraya iletilir (docker ağındaki api servisi).
+ENV API_UPSTREAM=http://api:4000
+COPY apps/web/nginx.conf.template /etc/nginx/templates/default.conf.template
 COPY --from=builder /repo/apps/web/dist /usr/share/nginx/html
 EXPOSE 80

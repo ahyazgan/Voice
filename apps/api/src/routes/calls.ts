@@ -10,7 +10,7 @@ import { buildCallsCsv } from './callsCsv.js';
  * `x-internal-secret` header'ı ile çağırır. Secret ayarlı değilse (yerel dev)
  * geçişe izin verilir ama UYARI loglanır — production'da ayarlanmalı.
  */
-function requireInternalSecret(req: FastifyRequest, reply: FastifyReply): boolean {
+export function requireInternalSecret(req: FastifyRequest, reply: FastifyReply): boolean {
   if (!env.INTERNAL_API_SECRET) {
     req.log.warn('INTERNAL_API_SECRET ayarlı değil — korumalı endpoint açık (yalnızca dev)');
     return true;
