@@ -7,7 +7,9 @@
 
 const MAX_CHARS = 260;
 /** Kurumsal görüşmede yeri olmayan dolgu ve hitaplar. */
-const FILLERS = /(^|[\s,])(?:hı+m+|ı+ı+|şey|yani şey|abi|abicim|ağabey|canım|dostum|kanka|hocam|patron)(?=[\s,.!?]|$),?/giu;
+/** "bir şey", "her şey" dolgu değildir: silinirse cümle bozulur ("Başka bir var mı?"). */
+const FILLERS =
+  /(^|[\s,])(?:hı+m+|ı+ı+|yani şey|(?<!(?:^|[^\p{L}])(?:bir|her|hiçbir|başka|çok|aynı|bu|şu|o)\s)şey|abi|abicim|ağabey|canım|dostum|kanka|hocam|patron)(?=[\s,.!?]|$),?/giu;
 
 export function splitSentences(text: string): string[] {
   // "170.000", "Şti." gibi noktalarda bölme: noktadan sonra boşluk + büyük harf ara.

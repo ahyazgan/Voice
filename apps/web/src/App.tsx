@@ -32,18 +32,13 @@ export function App() {
   const authDisabled = data?.user?.authDisabled === true;
   const loggedIn = authDisabled || !!data?.user;
 
-  if (!loggedIn && !onLogin) {
-    return (
-      <Routes>
-        <Route path="*" element={<Navigate to="/login" replace />} />
-        <Route path="/login" element={<LoginPage />} />
-      </Routes>
-    );
-  }
+  // /login burada karşılanmalı: aşağıdaki ağaç onu panele yönlendirir, oturum yokken
+  // ikisi birbirine sonsuza dek yollar ve giriş ekranı hiç açılmaz.
+  if (!loggedIn) return onLogin ? <LoginPage /> : <Navigate to="/login" replace />;
 
   return (
     <Routes>
-      <Route path="/login" element={<Navigate to="/dashboard" replace />} />
+      <Route path="/login" element={<Navigate to="/" replace />} />
       <Route
         path="*"
         element={

@@ -49,6 +49,7 @@ export function buildFreightOptions(deps: Deps): PlatformCallOptions {
         ...(d.transferTo !== undefined && { transferTo: d.transferTo }),
       };
     },
+    onReplyDropped: () => turn.replyDropped(),
     onEnd: ({ reason }) => {
       const summary = telemetry.finalize();
       logger.info({ callId: ctx.callId, scenario: ctx.scenario, outcome: turn.outcome, reason }, 'freight call ended');
@@ -99,7 +100,8 @@ export async function openInboundFreight(call: RetellInboundCall, llm: IFreightL
   return buildFreightOptions({ ctx, llm });
 }
 
-const RETRY_DELAYS_MS = [0, 2_000, 10_000];
+/** API güncellenirken/yeniden başlarken (birkaç dakika) biten aramanın sonucu da kaybolmasın. */
+const RETRY_DELAYS_MS = [0, 2_000, 10_000, 30_000, 60_000, 120_000, 300_000];
 
 /** Sonuç KAYBOLMAMALI (müşteri talebi!) → birkaç kez dene. API tarafı idempotent. */
 export async function postFreightFinalize(

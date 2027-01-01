@@ -26,6 +26,10 @@ Robotu arayan nakliyeciler de araç tipi ve bölgesiyle listene eklenir.
 - Arama sürerken fiyatı değiştirirsen, müşterinin eski fiyata verdiği onay yeni fiyata sayılmaz; panelde uyarı çıkar.
 - İşi başka nakliyeciye verirsen öncekinin araç bilgisi kaydedilmez; yine de kabul ettiyse panel onu aramanı ister.
 - Ulaşılamayan nakliyeciye aynı iş yeniden sorulabilir; fiyat veren veya "gitmem" diyen tekrar aranmaz.
+- "Yarın 11'de arayın" diyeni o saatte kendisi arar (bir iş için en çok 4 arama). Saat anlaşılmazsa panelde uyarı çıkar.
+- Cevapsız aramamıza 24 saat içinde geri dönen kişiyle aynı işten devam eder.
+- Ulaşılamayan müşteri/nakliyeci ve sonucu gelmeyen arama yükte uyarı olarak görünür; kuyruktan düşen arama geri konur.
+- Gizli numaradan arayana geri arama numarası sorulur. Not bırakan veya yetkili isteyen arayan Görüşmeler'de "Yetkili dönüşü bekliyor" olur.
 - Müşteri karşı teklif verirse robot pazarlık yapmaz, panelde uyarı çıkar.
 
 ## 1. Telefonsuz dene (yazışarak)

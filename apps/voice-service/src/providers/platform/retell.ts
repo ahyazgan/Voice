@@ -101,6 +101,8 @@ interface RetellOutboundResponse {
   content_complete: true;
   end_call?: boolean;
   transfer_number?: string;
+  /** Cümle kesilemez. Kapanışta ŞART: kesilirse Retell end_call/transfer'i de iptal eder. */
+  no_interruption_allowed?: boolean;
 }
 
 export class RetellOrchestrationPlatform implements IOrchestrationPlatform {
@@ -131,6 +133,7 @@ export class RetellOrchestrationPlatform implements IOrchestrationPlatform {
           debtor_name: callee.fullName,
         },
       }),
+      signal: AbortSignal.timeout(CREATE_CALL_TIMEOUT_MS),
     });
 
     if (!res.ok) {
@@ -343,6 +346,8 @@ function attachCall(ws: WebSocket, pending: PendingCall): (evt: RetellInboundEve
   // bitmeden yollar; paralel iki tur konuşma durumunu bozardı.
   let chain: Promise<void> = Promise.resolve();
   let endReported = false;
+  /** Kapanış kararı verildiyse: karşı taraf araya girse de arama bununla biter. */
+  let closing: PlatformTurnDecision | null = null;
 
   const reportEnd = (info: Parameters<NonNullable<PlatformCallOptions['onEnd']>>[0]): void => {
     if (endReported) return;
@@ -378,7 +383,14 @@ function attachCall(ws: WebSocket, pending: PendingCall): (evt: RetellInboundEve
   async function runTurn(responseId: number, userText: string): Promise<void> {
     // Daha yenisi geldiyse bu isteğin cevabını Retell zaten yok sayacak. Yeni
     // transcript bu sözü de içerir; aynı sözü iki kez işleme.
-    if (responseId < latestResponseId || endReported) return;
+    if (responseId < latestResponseId) return;
+    if (closing) {
+      // Vedanın üzerine "iyi günler" denmesi en sık bitiş şeklidir. Retell yeni cevap
+      // bekler; cevap vermezsek hat sessiz kalır ve aktarma da hiç yapılmaz.
+      sendReply(responseId, closing, closing.transferTo ? 'Bağlıyorum.' : 'İyi günler.');
+      return;
+    }
+    if (endReported) return;
 
     let decision: PlatformTurnDecision;
     try {
@@ -395,19 +407,15 @@ function attachCall(ws: WebSocket, pending: PendingCall): (evt: RetellInboundEve
       return;
     }
 
-    history.push({ speaker: 'agent', text: decision.reply, at: new Date().toISOString() });
+    // Biz düşünürken karşı taraf konuşmaya devam etti: Retell bu cevabı atacak.
+    // Duyulmamış bir özeti "okundu" ya da vedayı "söylendi" sayma.
+    if (responseId < latestResponseId && options.onReplyDropped?.()) return;
 
-    send(ws, {
-      response_type: 'response',
-      response_id: responseId,
-      content: decision.reply,
-      content_complete: true,
-      ...(decision.transferTo
-        ? { transfer_number: decision.transferTo }
-        : decision.shouldHangup && { end_call: true }),
-    });
+    history.push({ speaker: 'agent', text: decision.reply, at: new Date().toISOString() });
+    sendReply(responseId, decision, decision.reply);
 
     if (decision.shouldHangup) {
+      closing = decision;
       reportEnd({
         reason: `state_terminal:${decision.outcome ?? 'unknown'}`,
         transcript: history,
@@ -418,6 +426,17 @@ function attachCall(ws: WebSocket, pending: PendingCall): (evt: RetellInboundEve
       // Retell bir sebeple kapatmazsa güvenlik zamanlayıcısı devreye girer.
       session.endAfter(TERMINAL_GRACE_MS, 'state_terminal');
     }
+  }
+
+  function sendReply(responseId: number, d: PlatformTurnDecision, content: string): void {
+    send(ws, {
+      response_type: 'response',
+      response_id: responseId,
+      content,
+      content_complete: true,
+      ...(d.shouldHangup && { no_interruption_allowed: true }),
+      ...(d.transferTo ? { transfer_number: d.transferTo } : d.shouldHangup && { end_call: true }),
+    });
   }
 
   return (evt) => {
@@ -444,6 +463,9 @@ interface RetellConfigEvent {
 
 /** Veda cümlesi + aktarma için tanınan süre; sonra aramayı biz kapatırız. */
 const TERMINAL_GRACE_MS = 20_000;
+
+/** Retell aramayı bu sürede kabul etmezse başlatılamadı say; hat boşuna beklemesin. */
+const CREATE_CALL_TIMEOUT_MS = 20_000;
 
 /** Cevapsız arama yoklama aralığı. */
 const WATCH_INTERVAL_MS = 5_000;

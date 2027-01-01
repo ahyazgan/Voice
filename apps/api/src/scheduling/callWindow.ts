@@ -101,7 +101,7 @@ export function nextWindowStart(now: Date, timeZone: string, cfg: CallWindowConf
  * sapabilir; pencere genişliği (saatlerce) buna toleranslı, ayrıca worker'da
  * ikinci kapı tekrar doğrular.
  */
-function atZonedTime(now: Date, timeZone: string, dayOffset: number, minutesOfDay: number): Date {
+export function atZonedTime(now: Date, timeZone: string, dayOffset: number, minutesOfDay: number): Date {
   const { isoDate } = zonedParts(now, timeZone);
   const [y, m, d] = isoDate.split('-').map(Number);
   // Hedef yerel tarih (gün eklenmiş).

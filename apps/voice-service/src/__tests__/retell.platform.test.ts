@@ -281,6 +281,63 @@ describe('handleRetellWebSocket — tur köprüsü', () => {
   });
 });
 
+describe('karşı taraf robotun sözünü kesince', () => {
+  const say = (response_id: number, content: string) =>
+    ({ interaction_type: 'response_required', response_id, transcript: [{ role: 'user', content }] });
+  const connect = async (id: string, decisions: PlatformTurnDecision[], over: Partial<PlatformCallOptions> = {}) => {
+    const scripted = scriptedOptions(id, decisions);
+    const ws = new FakeWs();
+    const done = handleRetellWebSocket(ws as unknown as WebSocket, `r_${id}`, 500, async () => ({ ...scripted.options, ...over }));
+    ws.feed({ interaction_type: 'call_details', call: { direction: 'inbound' } });
+    await done;
+    ws.sent = [];
+    return { ws, scripted };
+  };
+
+  it('vedanın üzerine "iyi günler" denirse hat sessiz kalmaz, arama kapanır', async () => {
+    const { ws, scripted } = await connect('bye', [{ reply: 'Teşekkürler, iyi günler.', state: 's', shouldHangup: true }]);
+    ws.feed(say(1, 'doğru'));
+    await vi.waitFor(() => expect(ws.sent).toHaveLength(1));
+    expect(ws.sent[0]).toMatchObject({ end_call: true, no_interruption_allowed: true });
+    ws.feed(say(2, 'size de iyi günler'));
+    await vi.waitFor(() => expect(ws.sent).toHaveLength(2));
+    expect(ws.sent[1]).toMatchObject({ response_id: 2, end_call: true, content: 'İyi günler.' });
+    expect(scripted.turns).toEqual(['doğru']);
+    expect(scripted.ended).toHaveLength(1);
+  });
+  it('"bağlıyorum" kesilirse aktarma yine yapılır', async () => {
+    const { ws } = await connect('tr', [{ reply: 'Bağlıyorum.', state: 's', shouldHangup: true, transferTo: '+905000000000' }]);
+    ws.feed(say(1, 'yetkili'));
+    await vi.waitFor(() => expect(ws.sent).toHaveLength(1));
+    ws.feed(say(2, 'tamam'));
+    await vi.waitFor(() => expect(ws.sent).toHaveLength(2));
+    expect(ws.sent[1]).toMatchObject({ response_id: 2, transfer_number: '+905000000000' });
+  });
+  it('robot düşünürken söz devam ederse eski karar uygulanmaz', async () => {
+    let release = (): void => undefined;
+    const gate = new Promise<void>((r) => (release = r));
+    const onReplyDropped = vi.fn(() => true);
+    const turns: string[] = [];
+    const { ws, scripted } = await connect('late', [], {
+      onReplyDropped,
+      onTurn: async ({ userText }) => {
+        turns.push(userText);
+        if (turns.length > 1) return { reply: 'Anladım.', state: 's', shouldHangup: false };
+        await gate;
+        return { reply: 'İyi günler.', state: 's', shouldHangup: true };
+      },
+    });
+    ws.feed(say(1, 'gitmem'));
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    ws.feed(say(2, 'gitmem, dur aslında giderim'));
+    release();
+    await vi.waitFor(() => expect(ws.sent).toHaveLength(1));
+    expect(onReplyDropped).toHaveBeenCalledOnce();
+    expect(ws.sent[0]).toMatchObject({ response_id: 2, content: 'Anladım.' });
+    expect(scripted.ended).toHaveLength(0);
+  });
+});
+
 describe('cevapsız arama', () => {
   it('telefon açılmazsa onEnd çağrılır (worker kilitlenmez)', async () => {
     vi.useFakeTimers();

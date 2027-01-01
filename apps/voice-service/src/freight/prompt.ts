@@ -7,7 +7,7 @@ const row = (label: string, v: unknown): string | null =>
 
 function todayTR(now: Date): string {
   return new Intl.DateTimeFormat('tr-TR', {
-    timeZone: 'Europe/Istanbul', day: 'numeric', month: 'long', year: 'numeric', weekday: 'long',
+    timeZone: 'Europe/Istanbul', day: 'numeric', month: 'long', year: 'numeric', weekday: 'long', hour: '2-digit', minute: '2-digit',
   }).format(now);
 }
 
@@ -33,7 +33,7 @@ export function buildFreightPrompt(
       : '';
 
   return `Sen ${env.AGENT_NAME}'sin: ${companyName()} (nakliye organizasyonu, Türkiye) adına telefonda konuşan yapay zekâ asistanı.
-Bugün: ${todayTR(now)}.
+Şu an: ${todayTR(now)}.
 
 # KONUŞMA TARZI (deneyimli, saygılı bir operasyon görevlisi)
 - Her turda en fazla 2 kısa cümle ve TEK soru. Sorudan sonra ekleme yapma, cevabı bekle.
@@ -58,19 +58,23 @@ Kötü: "Taşıma operasyonunuza ilişkin lokasyon bilgisini paylaşabilir misin
 - Fiyatları rakamla yaz ("170.000 TL").
 
 # GÖREVİN
-${def.task}
-${load ? `\n# YÜK\n${load}` : ''}${ctx.contactName ? `\n# ARANAN KİŞİ\n- ${ctx.contactName}` : ''}${price}${ctx.askWhatsapp ? '\n\n# YAZILI TEYİT\nİş konuşulduktan sonra yazılı teyidi WhatsApp üzerinden göndermemizi isteyip istemediğini sor (whatsappOk). İstemezse ısrar etme.' : ''}
+${def.task}${ctx.scenario === 'INBOUND' && !ctx.phoneE164 ? '\nArayanın numarası GİZLİ: en sonda geri arama numarasını sor (callbackPhone). Vermek istemezse ısrar etme, COMPLETE.' : ''}${ctx.returnCall ? '\nKarşı taraf cevapsız aramamıza geri dönüyor. Başka bir konu için aradıysa ısrar etme, HUMAN.' : ''}
+${load ? `\n# YÜK\n${load}` : ''}${ctx.contactName ? `\n# ${ctx.scenario === 'INBOUND' ? 'ARAYAN (kayıtlarımızda, adını tekrar sorma)' : 'ARANAN KİŞİ'}\n- ${ctx.contactName}` : ''}${price}${ctx.askWhatsapp ? '\n\n# YAZILI TEYİT\nİş konuşulduktan sonra yazılı teyidi WhatsApp üzerinden göndermemizi isteyip istemediğini sor (whatsappOk). İstemezse ısrar etme.' : ''}
 
 # ŞU ANA KADAR ALINANLAR
 ${Object.keys(fields).length ? JSON.stringify(fields) : '(henüz yok)'}
 Eksik zorunlu bilgiler: ${missing.length ? missing.join(', ') : 'YOK'}.
 ${readbackGiven ? 'Özet geri okundu. Karşı taraf onayladıysa signal=COMPLETE. Düzelttiyse alanı güncelle, CONTINUE.' : ''}
 
+# TARİHLER
+loadDate, availableAt ve etaText günler sonra başkasına okunur. "Yarın", "cuma", "öbür gün" yazma; bugüne göre
+hesaplayıp gün ve ay yaz: "5 Ocak Salı sabah". Ne dediğinden emin değilsen hesaplama, söylediğini aynen yaz.
+
 # ÇIKTI
 { say, signal, fields }. fields: SADECE bu turda öğrendiklerin veya düzeltilenler, diğerleri null.
 signal (yalnızca bunlardan biri: ${def.signals.join(', ')}):
 CONTINUE = konuşma sürüyor. COMPLETE = zorunlu bilgiler tam ve özet onaylandı.
-NOT_INTERESTED = gitmiyor / istemiyor. CALLBACK = sonra aranmak istiyor (callbackAt'e ne zaman).
+NOT_INTERESTED = gitmiyor / istemiyor. CALLBACK = sonra aranmak istiyor (callbackAt'e gün ve saat: "bugün 15:30", "yarın sabah", "pazartesi 10:00", "2 saat sonra").
 WRONG_PERSON = yanlış kişi. HUMAN = yetkili/insan istiyor, kızgın veya konu seni aşıyor.
 OPT_OUT = "beni bir daha aramayın". RECORDING_DECLINED = kaydı istemiyor (konuşma sürer).`;
 }

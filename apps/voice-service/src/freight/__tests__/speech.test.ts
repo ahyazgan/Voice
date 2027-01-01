@@ -82,6 +82,10 @@ describe('polishSay — cümle denetimi', () => {
     expect(polishSay('**Harika** 😊\n- şey, fiyatınız nedir?')).toBe('Harika fiyatınız nedir?');
     expect(polishSay('Tamam abi, aracınız ne zaman hazır?')).toBe('Tamam aracınız ne zaman hazır?');
   });
+  it('"bir şey" dolgu sanılıp silinmez', () => {
+    for (const s of ['Başka bir şey var mı?', 'Her şey tamam.', 'Bir şey eklemek ister misiniz?']) expect(polishSay(s)).toBe(s);
+    expect(polishSay('Peki, yani şey, ne zaman?')).not.toContain('şey');
+  });
   it('uzun konuşma kısalır, soru korunur', () => {
     const long = `${'Bu işin detaylarını size uzun uzun anlatmak istiyorum çünkü önemli. '.repeat(6)}Fiyatınız ne olur?`;
     const out = polishSay(long);
