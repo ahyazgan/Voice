@@ -207,9 +207,23 @@ describe('arama sürerken panelde karar değişirse', () => {
     const r = await app.inject({ method: 'POST', url: '/api/freight/loads/l1/confirm-carrier', headers: PANEL, payload: { offerId: 'oB' } });
     expect(r.statusCode).toBe(200);
     expect(db.freightCall.updateMany).toHaveBeenCalledWith({
-      where: { loadId: 'l1', scenario: 'CARRIER_CONFIRM', status: { in: ['QUEUED', 'SCHEDULED'] } },
+      where: { loadId: 'l1', scenario: 'CARRIER_CONFIRM', status: { in: ['QUEUED', 'SCHEDULED'] }, contactId: { not: 'B' } },
       data: expect.objectContaining({ status: 'CANCELLED' }),
     });
+  });
+  it('aynı arama zaten sıradaysa ikincisi açılmaz', async () => {
+    db.freightCall.create.mockClear();
+    vi.mocked(enqueueFreight).mockClear();
+    db.load.findUniqueOrThrow.mockResolvedValueOnce({ ...current, status: 'ASSIGNED', assignedOfferId: 'oB' });
+    db.carrierOffer.findUniqueOrThrow.mockResolvedValueOnce({ id: 'oB', contactId: 'B' });
+    db.freightContact.findUniqueOrThrow.mockResolvedValueOnce({ ...contact, id: 'B' });
+    db.load.findUnique.mockResolvedValueOnce({ ...current, status: 'ASSIGNED', assignedOfferId: 'oB' });
+    db.carrierOffer.findUnique.mockResolvedValueOnce({ id: 'oB', contactId: 'B' });
+    db.freightCall.findFirst.mockResolvedValueOnce({ id: 'fc1', status: 'RUNNING', scheduledFor: null });
+    const r = await app.inject({ method: 'POST', url: '/api/freight/loads/l1/track', headers: PANEL });
+    expect(r.json().call).toMatchObject({ id: 'fc1', status: 'RUNNING' });
+    expect(db.freightCall.create).not.toHaveBeenCalled();
+    expect(enqueueFreight).not.toHaveBeenCalled();
   });
 });
 

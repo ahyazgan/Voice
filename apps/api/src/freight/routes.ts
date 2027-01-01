@@ -11,7 +11,7 @@ import { requireInternalSecret } from '../routes/calls.js';
 import { canAskAgain, loadRef, offerTotalTRY } from './context.js';
 import { laneHistory } from './priceMemory.js';
 import { sendFreightMessage, whatsappEnabled } from './whatsapp.js';
-import { ACTIVE_CALL, finalizeFreightCall, openInbound, planCall } from './service.js';
+import { ACTIVE_CALL, finalizeFreightCall, lockLoad, openInbound, planCall } from './service.js';
 
 const Phone = z.string().transform((v, ctx) => {
   const n = normalizePhoneE164(v);
@@ -218,19 +218,32 @@ export async function freightRoutes(app: FastifyInstance): Promise<void> {
       const offer = await prisma.carrierOffer.findFirst({ where: { id: body.offerId, loadId } });
       if (!offer) return conflict(reply, 'Teklif bu işe ait değil');
     }
-    // Koşullu: biz okuduktan sonra müşteri eski fiyatı kabul etmiş olabilir.
-    const priced = await prisma.load.updateMany({
-      where: { id: loadId, status: { in: ['NEW', 'SOURCING', 'QUOTED'] } },
-      data: {
-        status: 'QUOTED', attention: null, counterOfferTRY: null,
-        customerPriceTRY: body.priceTRY, customerPriceUnit: body.priceUnit, customerVatIncluded: body.vatIncluded,
-        assignedOfferId: body.offerId ?? null,
-      },
+    // Kilit altında: biz okuduktan sonra müşteri eski fiyatı kabul etmiş olabilir.
+    const priced = await prisma.$transaction(async (tx) => {
+      const now = await lockLoad(tx, loadId);
+      if (!now || !['NEW', 'SOURCING', 'QUOTED'].includes(now.status)) return null;
+      await tx.load.update({
+        where: { id: loadId },
+        data: {
+          status: 'QUOTED', attention: null, counterOfferTRY: null,
+          customerPriceTRY: body.priceTRY, customerPriceUnit: body.priceUnit, customerVatIncluded: body.vatIncluded,
+          assignedOfferId: body.offerId ?? null,
+        },
+      });
+      const unchanged = now.status === 'QUOTED' && now.customerPriceTRY === body.priceTRY
+        && now.customerPriceUnit === body.priceUnit && now.customerVatIncluded === body.vatIncluded;
+      return { changedAt: unchanged ? null : new Date() };
     });
-    if (!priced.count) return conflict(reply, 'Bu işin fiyatı artık değiştirilemez');
+    if (!priced) return conflict(reply, 'Bu işin fiyatı artık değiştirilemez');
     // Eski fiyatla bekleyen arama varsa düşür. Süren arama varsa sonucu finalize'da fiyatla karşılaştırılır.
-    await cancelWaiting(loadId, 'CUSTOMER_QUOTE', 'Fiyat değişti');
-    return { ok: true, call: body.call ? await planCall({ scenario: 'CUSTOMER_QUOTE', contactId: load.customerId!, loadId }) : null };
+    if (priced.changedAt || !body.call) await cancelWaiting(loadId, 'CUSTOMER_QUOTE', 'Fiyat değişti');
+    if (!body.call) return { ok: true, call: null };
+    return {
+      ok: true,
+      call: await planCall({
+        scenario: 'CUSTOMER_QUOTE', contactId: load.customerId!, loadId, ...(priced.changedAt && { freshSince: priced.changedAt }),
+      }),
+    };
   });
 
   // Müşteri robot dışında (WhatsApp, yüz yüze) onay verdiyse.
@@ -253,7 +266,7 @@ export async function freightRoutes(app: FastifyInstance): Promise<void> {
       where: { id: loadId, status: 'ACCEPTED' }, data: { assignedOfferId: offer.id, attention: null },
     });
     if (!assigned.count) return conflict(reply, 'Bu iş için araç az önce kesinleşti');
-    await cancelWaiting(loadId, 'CARRIER_CONFIRM', 'İş yeniden verildi');
+    await cancelWaiting(loadId, 'CARRIER_CONFIRM', 'İş yeniden verildi', offer.contactId);
     return { ok: true, call: await planCall({ scenario: 'CARRIER_CONFIRM', contactId: offer.contactId, loadId }) };
   });
 
@@ -335,9 +348,11 @@ function conflict(reply: { code: (n: number) => unknown }, error: string) {
   return { error };
 }
 
-async function cancelWaiting(loadId: string, scenario: FreightScenario, reason: string): Promise<void> {
+async function cancelWaiting(loadId: string, scenario: FreightScenario, reason: string, exceptContactId?: string): Promise<void> {
   await prisma.freightCall.updateMany({
-    where: { loadId, scenario, status: { in: ['QUEUED', 'SCHEDULED'] } },
+    where: {
+      loadId, scenario, status: { in: ['QUEUED', 'SCHEDULED'] }, ...(exceptContactId && { contactId: { not: exceptContactId } }),
+    },
     data: { status: 'CANCELLED', reason },
   });
 }

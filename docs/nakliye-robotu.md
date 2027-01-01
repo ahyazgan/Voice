@@ -27,6 +27,7 @@ Robotu arayan nakliyeciler de araç tipi ve bölgesiyle listene eklenir.
 - İşi başka nakliyeciye verirsen öncekinin araç bilgisi kaydedilmez; yine de kabul ettiyse panel onu aramanı ister.
 - Ulaşılamayan nakliyeciye aynı iş yeniden sorulabilir; fiyat veren veya "gitmem" diyen tekrar aranmaz.
 - "Yarın 11'de arayın" diyeni o saatte kendisi arar (bir iş için en çok 4 arama). Saat anlaşılmazsa panelde uyarı çıkar.
+- Aynı iş için aynı kişi zaten aranıyorsa veya sıradaysa düğmeye tekrar basmak ikinci arama açmaz.
 - Cevapsız aramamıza 24 saat içinde geri dönen kişiyle aynı işten devam eder.
 - Ulaşılamayan müşteri/nakliyeci ve sonucu gelmeyen arama yükte uyarı olarak görünür; kuyruktan düşen arama geri konur.
 - Gizli numaradan arayana geri arama numarası sorulur. Not bırakan veya yetkili isteyen arayan Görüşmeler'de "Yetkili dönüşü bekliyor" olur.
@@ -39,6 +40,9 @@ pnpm install && cp .env.example .env      # LLM_PROVIDER=openai, OPENAI_API_KEY=
 pnpm --filter @voice/voice-service freight:chat                 # sen müşteri ol
 pnpm --filter @voice/voice-service freight:chat CARRIER_OFFER   # sen nakliyeci ol
 ```
+
+Bütün sistemi telefon ve yapay zekâ olmadan baştan sona denemek için `pnpm e2e` (CI'da her PR'da çalışır).
+`E2E_DATABASE_URL` (adında `e2e` geçmeli) ve `E2E_REDIS_URL` ister; bu ikisinin içini SİLER.
 
 ## 2. Paneli aç
 
