@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   requireProductionSecrets,
   requireProductionCostRates,
+  requireProductionProviders,
   COST_RATE_ENV_KEYS,
 } from '../config.js';
 
@@ -61,5 +62,18 @@ describe('requireProductionCostRates (prod fail-fast — yanlış maliyet raporu
 
   it('development → hiç ayarlanmadan geçer (yerel dev)', () => {
     expect(() => requireProductionCostRates('development', {})).not.toThrow();
+  });
+});
+
+describe('requireProductionProviders (canlıda sahte sağlayıcı yok)', () => {
+  const real = { NODE_ENV: 'production', VOICE_MODE: 'platform', LLM_PROVIDER: 'openai', ORCHESTRATION_PROVIDER: 'retell' } as const;
+  it('mock kalan sağlayıcıları bildirir', () => {
+    expect(() => requireProductionProviders({ ...real, LLM_PROVIDER: 'mock', ORCHESTRATION_PROVIDER: 'mock' })).toThrow(
+      /LLM_PROVIDER, ORCHESTRATION_PROVIDER/,
+    );
+  });
+  it('gerçek sağlayıcılar ve geliştirme ortamı geçer', () => {
+    expect(() => requireProductionProviders(real)).not.toThrow();
+    expect(() => requireProductionProviders({ ...real, NODE_ENV: 'development', LLM_PROVIDER: 'mock' })).not.toThrow();
   });
 });

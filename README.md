@@ -25,11 +25,11 @@ Hedef uçtan uca gecikme: **~550ms** (tavan 800ms). Bkz. [telemetry.ts](apps/voi
 
 ## Hızlı Kurulum
 
-Önkoşullar: Node 20+, pnpm 9, Docker.
+Önkoşullar: Node 20+, pnpm 9, Docker. Windows (Docker'sız): [BASLANGIC.md](BASLANGIC.md).
 
 ```bash
 pnpm install
-cp .env.example .env
+cp .env.example .env      # servisler ayarları buradan okur
 
 # Postgres + Redis ayağa
 pnpm infra:up

@@ -167,6 +167,24 @@ export function requireProductionSecrets(
 
 requireProductionSecrets(env);
 
+/**
+ * Prod fail-fast: sağlayıcı "mock" kalırsa servis hatasız açılır ama robot gerçek
+ * aramada her söze "Anladım." der ya da hiç arama yapmaz. Canlıda buna izin verme.
+ */
+export function requireProductionProviders(
+  e: Pick<Env, 'NODE_ENV' | 'VOICE_MODE' | 'LLM_PROVIDER' | 'ORCHESTRATION_PROVIDER'>,
+): void {
+  if (e.NODE_ENV !== 'production') return;
+  const mock: string[] = [];
+  if (e.LLM_PROVIDER === 'mock') mock.push('LLM_PROVIDER');
+  if (e.VOICE_MODE === 'platform' && e.ORCHESTRATION_PROVIDER === 'mock') mock.push('ORCHESTRATION_PROVIDER');
+  if (mock.length > 0) {
+    throw new Error(`Production'da sahte (mock) sağlayıcı kullanılamaz, gerçek değeri yaz: ${mock.join(', ')}`);
+  }
+}
+
+requireProductionProviders(env);
+
 /** Prod'da açıkça ayarlanması zorunlu maliyet env'leri (telemetri fiyatları). */
 export const COST_RATE_ENV_KEYS = [
   'COST_TELEPHONY_PER_MIN_TRY',
